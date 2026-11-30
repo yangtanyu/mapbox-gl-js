@@ -1,30 +1,51 @@
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-nocheck
 import {describe, test, expect} from '../../util/vitest';
-import CrossTileSymbolIndex from '../../../src/symbol/cross_tile_symbol_index';
+import CrossTileSymbolIndex, {TileLayerIndex} from '../../../src/symbol/cross_tile_symbol_index';
 import {OverscaledTileID} from '../../../src/source/tile_id';
+import SymbolBucket from '../../../src/data/bucket/symbol_bucket';
 
 const styleLayer = {
     id: 'test',
     fqid: 'test'
 };
 
-function makeSymbolInstance(x, y, key) {
+function makeSymbolInstance(x, y, key, crossTileID = 0) {
     return {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         tileAnchorX: x,
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         tileAnchorY: y,
-        key
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+        key,
+        crossTileID
+    };
+}
+
+function makeSymbolInstanceArray(instances) {
+
+    return {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+        get: (i) => instances[i],
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
+        length: instances.length
     };
 }
 
 function makeTile(tileID, symbolInstances) {
     const bucket = {
         symbolInstances: {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             get(i) { return symbolInstances[i]; },
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
             length: symbolInstances.length
         },
-        layerIds: ['test']
+        layerIds: ['test'],
+        bucketInstanceId: SymbolBucket.maxBucketInstanceId++
     };
     return {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         tileID,
         getBucket: () => bucket,
         latestFeatureIndex: {}
@@ -142,7 +163,7 @@ describe('CrossTileSymbolIndex.addLayer', () => {
         expect(mainInstances[0].crossTileID).toEqual(1);
         expect(mainInstances[1].crossTileID).toEqual(2);
 
-        const layerIndex = index.layerIndexes[styleLayer.id];
+        const layerIndex = index.layerIndexes.get(styleLayer.id);
         expect([...layerIndex.usedCrossTileIDs[6]]).toEqual([1, 2]);
 
         // copies parent ids without duplicate ids in this tile
@@ -178,7 +199,7 @@ describe('CrossTileSymbolIndex.addLayer', () => {
         expect(firstInstances[0].crossTileID).toEqual(1);
         expect(firstInstances[1].crossTileID).toEqual(2);
 
-        const layerIndex = index.layerIndexes[styleLayer.id];
+        const layerIndex = index.layerIndexes.get(styleLayer.id);
         expect([...layerIndex.usedCrossTileIDs[6]]).toEqual([1, 2]);
 
         // uses same ids when tile gets updated
@@ -224,9 +245,40 @@ test('CrossTileSymbolIndex.pruneUnusedLayers', () => {
     index.addLayer(styleLayer, [tile], 0, {name: 'mercator'});
     expect(instances[0].crossTileID).toEqual(1);
     expect(instances[1].crossTileID).toEqual(2);
-    expect(index.layerIndexes[styleLayer.id]).toBeTruthy();
+    expect(index.layerIndexes.get(styleLayer.id)).toBeTruthy();
 
     // remove styleLayer
     index.pruneUnusedLayers([]);
-    expect(index.layerIndexes[styleLayer.id]).toBeFalsy();
+    expect(index.layerIndexes.get(styleLayer.id)).toBeFalsy();
+});
+
+test('TileLayerIndex.findMatches sort order', () => {
+    const tileID = new OverscaledTileID(6, 0, 6, 8, 8);
+
+    const instances = [
+        makeSymbolInstance(1000, 1000, "", 0),
+        makeSymbolInstance(1000, 1000, "", 1),
+        makeSymbolInstance(1000, 1000, "", 2),
+        makeSymbolInstance(1000, 1000, "", 3),
+        makeSymbolInstance(1000, 1000, "", 4),
+        makeSymbolInstance(1000, 1000, "", 5),
+        makeSymbolInstance(1000, 1000, "", 6),
+        makeSymbolInstance(1000, 1000, "", 7),
+        makeSymbolInstance(1000, 1000, "", 8),
+        makeSymbolInstance(1000, 1000, "", 9),
+        makeSymbolInstance(1000, 1000, "", 10),
+        makeSymbolInstance(1000, 1000, "", 11),
+        makeSymbolInstance(1000, 1000, "", 12),
+        makeSymbolInstance(1000, 1000, "", 13),
+        makeSymbolInstance(1000, 1000, "", 14),
+        makeSymbolInstance(1000, 1000, "", 15),
+        makeSymbolInstance(1000, 1000, "", 16),
+        makeSymbolInstance(1000, 1000, "", 17)
+    ];
+    const instanceArray = makeSymbolInstanceArray(instances);
+
+    const index = new TileLayerIndex(tileID, instanceArray, 0);
+    index.findMatches(instanceArray, new OverscaledTileID(7, 0, 6, 8, 8), new Set());
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    expect(instanceArray.get(0).crossTileID).toBe(0);
 });

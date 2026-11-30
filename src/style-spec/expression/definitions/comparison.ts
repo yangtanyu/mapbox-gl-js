@@ -7,6 +7,7 @@ import type {Expression, SerializedExpression, ExpressionRegistration} from '../
 import type EvaluationContext from '../evaluation_context';
 import type ParsingContext from '../parsing_context';
 import type {Type} from '../types';
+import type Collator from '../types/collator';
 
 type ComparisonOperator = '==' | '!=' | '<' | '>' | '<=' | '>=';
 
@@ -26,19 +27,19 @@ function isComparableType(op: ComparisonOperator, type: Type) {
     }
 }
 
-function eq(ctx: EvaluationContext, a: any, b: any): boolean { return a === b; }
-function neq(ctx: EvaluationContext, a: any, b: any): boolean { return a !== b; }
-function lt(ctx: EvaluationContext, a: any, b: any): boolean { return a < b; }
-function gt(ctx: EvaluationContext, a: any, b: any): boolean { return a > b; }
-function lteq(ctx: EvaluationContext, a: any, b: any): boolean { return a <= b; }
-function gteq(ctx: EvaluationContext, a: any, b: any): boolean { return a >= b; }
+function eq(ctx: EvaluationContext, a: unknown, b: unknown): boolean { return a === b; }
+function neq(ctx: EvaluationContext, a: unknown, b: unknown): boolean { return a !== b; }
+function lt(ctx: EvaluationContext, a: string | number, b: string | number): boolean { return a < b; }
+function gt(ctx: EvaluationContext, a: string | number, b: string | number): boolean { return a > b; }
+function lteq(ctx: EvaluationContext, a: string | number, b: string | number): boolean { return a <= b; }
+function gteq(ctx: EvaluationContext, a: string | number, b: string | number): boolean { return a >= b; }
 
-function eqCollate(ctx: EvaluationContext, a: any, b: any, c: any): boolean { return c.compare(a, b) === 0; }
-function neqCollate(ctx: EvaluationContext, a: any, b: any, c: any): boolean { return !eqCollate(ctx, a, b, c); }
-function ltCollate(ctx: EvaluationContext, a: any, b: any, c: any): boolean { return c.compare(a, b) < 0; }
-function gtCollate(ctx: EvaluationContext, a: any, b: any, c: any): boolean { return c.compare(a, b) > 0; }
-function lteqCollate(ctx: EvaluationContext, a: any, b: any, c: any): boolean { return c.compare(a, b) <= 0; }
-function gteqCollate(ctx: EvaluationContext, a: any, b: any, c: any): boolean { return c.compare(a, b) >= 0; }
+function eqCollate(ctx: EvaluationContext, a: string, b: string, c: Collator): boolean { return c.compare(a, b) === 0; }
+function neqCollate(ctx: EvaluationContext, a: string, b: string, c: Collator): boolean { return !eqCollate(ctx, a, b, c); }
+function ltCollate(ctx: EvaluationContext, a: string, b: string, c: Collator): boolean { return c.compare(a, b) < 0; }
+function gtCollate(ctx: EvaluationContext, a: string, b: string, c: Collator): boolean { return c.compare(a, b) > 0; }
+function lteqCollate(ctx: EvaluationContext, a: string, b: string, c: Collator): boolean { return c.compare(a, b) <= 0; }
+function gteqCollate(ctx: EvaluationContext, a: string, b: string, c: Collator): boolean { return c.compare(a, b) >= 0; }
 
 /**
  * Special form for comparison operators, implementing the signatures:
@@ -59,7 +60,9 @@ function gteqCollate(ctx: EvaluationContext, a: any, b: any, c: any): boolean { 
  */
 function makeComparison(
     op: ComparisonOperator,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     compareBasic: (arg1: EvaluationContext, arg2?: any, arg3?: any) => boolean,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     compareWithCollator: (arg1: EvaluationContext, arg2?: any, arg3?: any, arg4?: any) => boolean,
 ): ExpressionRegistration {
     const isOrderComparison = op !== '==' && op !== '!=';
@@ -79,24 +82,21 @@ function makeComparison(
             this.hasUntypedArgument = lhs.type.kind === 'value' || rhs.type.kind === 'value';
         }
 
-        static parse(args: ReadonlyArray<unknown>, context: ParsingContext): Expression | null | undefined {
+        static parse(args: ReadonlyArray<unknown>, context: ParsingContext): Expression | null | void {
             if (args.length !== 3 && args.length !== 4)
-            // @ts-expect-error - TS2322 - Type 'void' is not assignable to type 'Expression'.
                 return context.error(`Expected two or three arguments.`);
 
-            const op: ComparisonOperator = (args[0] as any);
+            const op = args[0] as ComparisonOperator;
 
             let lhs = context.parse(args[1], 1, ValueType);
             if (!lhs) return null;
             if (!isComparableType(op, lhs.type)) {
-                // @ts-expect-error - TS2322 - Type 'void' is not assignable to type 'Expression'.
-                return context.concat(1).error(`"${op}" comparisons are not supported for type '${toString(lhs.type)}'.`);
+                return context.error(`"${op}" comparisons are not supported for type '${toString(lhs.type)}'.`, 1);
             }
             let rhs = context.parse(args[2], 2, ValueType);
             if (!rhs) return null;
             if (!isComparableType(op, rhs.type)) {
-                // @ts-expect-error - TS2322 - Type 'void' is not assignable to type 'Expression'.
-                return context.concat(2).error(`"${op}" comparisons are not supported for type '${toString(rhs.type)}'.`);
+                return context.error(`"${op}" comparisons are not supported for type '${toString(rhs.type)}'.`, 2);
             }
 
             if (
@@ -104,7 +104,6 @@ function makeComparison(
                 lhs.type.kind !== 'value' &&
                 rhs.type.kind !== 'value'
             ) {
-                // @ts-expect-error - TS2322 - Type 'void' is not assignable to type 'Expression'.
                 return context.error(`Cannot compare types '${toString(lhs.type)}' and '${toString(rhs.type)}'.`);
             }
 
@@ -127,7 +126,6 @@ function makeComparison(
                     lhs.type.kind !== 'value' &&
                     rhs.type.kind !== 'value'
                 ) {
-                    // @ts-expect-error - TS2322 - Type 'void' is not assignable to type 'Expression'.
                     return context.error(`Cannot use collator to compare non-string types.`);
                 }
                 collator = context.parse(args[3], 3, CollatorType);
@@ -138,11 +136,15 @@ function makeComparison(
         }
 
         evaluate(ctx: EvaluationContext): boolean {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
             const lhs = this.lhs.evaluate(ctx);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
             const rhs = this.rhs.evaluate(ctx);
 
             if (isOrderComparison && this.hasUntypedArgument) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
                 const lt = typeOf(lhs);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
                 const rt = typeOf(rhs);
                 // check that type is string or number, and equal
                 if (lt.kind !== rt.kind || !(lt.kind === 'string' || lt.kind === 'number')) {
@@ -151,7 +153,9 @@ function makeComparison(
             }
 
             if (this.collator && !isOrderComparison && this.hasUntypedArgument) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
                 const lt = typeOf(lhs);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
                 const rt = typeOf(rhs);
                 if (lt.kind !== 'string' || rt.kind !== 'string') {
                     return compareBasic(ctx, lhs, rhs);
@@ -176,8 +180,7 @@ function makeComparison(
         }
 
         serialize(): SerializedExpression {
-            const serialized = [op];
-            // @ts-expect-error - TS2345 - Argument of type 'SerializedExpression' is not assignable to parameter of type 'ComparisonOperator'.
+            const serialized: SerializedExpression[] = [op];
             this.eachChild(child => { serialized.push(child.serialize()); });
             return serialized;
         }

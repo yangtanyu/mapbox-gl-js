@@ -2,13 +2,15 @@
   "version": 8,
   "metadata": {
     "test": {
-      "allowed": 0.00075,
+      
       "width": 128,
       "height": 128,
       "scaleFactor": 2,
-      "collisionDebug": true,
       "operations": [
         ["wait"]
+      ],
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.00075}
       ]
     }
   },
@@ -37,6 +39,13 @@
   },
   "glyphs": "local://glyphs/{fontstack}/{range}.pbf",
   "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "white"
+      }
+    },
     {
       "id": "symbol",
       "type": "symbol",

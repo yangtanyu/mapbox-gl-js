@@ -12,9 +12,13 @@ export function farthestPixelDistanceOnPlane(tr: Transform, pixelsPerMeter: numb
 
     // Adjust distance to MSL by the minimum possible elevation visible on screen,
     // this way the far plane is pushed further in the case of negative elevation.
-    const minElevationInPixels = tr.elevation ?
-        tr.elevation.getMinElevationBelowMSL() * pixelsPerMeter :
-        0;
+    const demMinElev = tr.elevation ?
+        tr.elevation.getMinElevationBelowMSL() * pixelsPerMeter : 0;
+    // Road elevation adjustment only needed for orthographic where far plane
+    // is proportional to viewport height and can clip underground geometry.
+    // Use a fixed -10m extension which is sufficient for typical road tunnels.
+    const roadMinElev = tr.isOrthographic ? -10 * pixelsPerMeter : 0;
+    const minElevationInPixels = Math.min(demMinElev, roadMinElev);
     const cameraToSeaLevelDistance = ((tr._camera.position[2] * tr.worldSize) - minElevationInPixels) / Math.cos(tr._pitch);
     const topHalfSurfaceDistance = Math.sin(fovAboveCenter) * cameraToSeaLevelDistance / Math.sin(Math.max(Math.PI / 2.0 - tr._pitch - fovAboveCenter, 0.01));
 
@@ -49,7 +53,7 @@ export function farthestPixelDistanceOnSphere(tr: Transform, pixelsPerMeter: num
 
     const camera = tr._camera;
     const forward = tr._camera.forward();
-    const cameraPosition = vec3.add([] as any, vec3.scale([] as any, forward, -cameraDistance), [0, 0, centerPixelAltitude]);
+    const cameraPosition = vec3.add([], vec3.scale([], forward, -cameraDistance), [0, 0, centerPixelAltitude]);
 
     const globeRadius = tr.worldSize / (2.0 * Math.PI);
     const globeCenter: vec3 = [0, 0, -globeRadius];
@@ -57,25 +61,25 @@ export function farthestPixelDistanceOnSphere(tr: Transform, pixelsPerMeter: num
     const aspectRatio = tr.width / tr.height;
     const tanFovAboveCenter = Math.tan(tr.fovAboveCenter);
 
-    const up = vec3.scale([] as any, camera.up(), tanFovAboveCenter);
-    const right = vec3.scale([] as any, camera.right(), tanFovAboveCenter * aspectRatio);
-    const dir = vec3.normalize([] as any, vec3.add([] as any, vec3.add([] as any, forward, up), right));
+    const up = vec3.scale([], camera.up(), tanFovAboveCenter);
+    const right = vec3.scale([], camera.right(), tanFovAboveCenter * aspectRatio);
+    const dir = vec3.normalize([], vec3.add([], vec3.add([], forward, up), right));
 
-    const pointOnGlobe = [] as unknown as vec3;
+    const pointOnGlobe: vec3 = [];
     const ray = new Ray(cameraPosition, dir);
 
-    let pixelDistance;
+    let pixelDistance: number;
     if (ray.closestPointOnSphere(globeCenter, globeRadius, pointOnGlobe)) {
-        const p0 = vec3.add([] as unknown as vec3, pointOnGlobe, globeCenter);
-        const p1 = vec3.sub([] as unknown as vec3, p0, cameraPosition);
+        const p0 = vec3.add([], pointOnGlobe, globeCenter);
+        const p1 = vec3.sub([], p0, cameraPosition);
         // Globe is fully covering the view frustum. Project the intersection
         // point to the camera view vector in order to find the pixel distance
         pixelDistance = Math.cos(tr.fovAboveCenter) * vec3.length(p1);
     } else {
         // Background space is visible. Find distance to the point of the
         // globe where surface normal is parallel to the view vector
-        const globeCenterToCamera = vec3.sub([] as unknown as vec3, cameraPosition, globeCenter);
-        const cameraToGlobe = vec3.sub([] as unknown as vec3, globeCenter, cameraPosition);
+        const globeCenterToCamera = vec3.sub([], cameraPosition, globeCenter);
+        const cameraToGlobe = vec3.sub([], globeCenter, cameraPosition);
         vec3.normalize(cameraToGlobe, cameraToGlobe);
 
         const cameraHeight = vec3.length(globeCenterToCamera) - globeRadius;

@@ -1,3 +1,4 @@
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-nocheck
 import {describe, test, expect} from '../../util/vitest';
 import {Aabb, Frustum, Ray, Ray2D} from '../../../src/util/primitives';
@@ -62,9 +63,11 @@ describe('primitives', () => {
             const invProj = new Float64Array(16);
             // Note that left handed coordinate space is used where z goes towards the sky.
             // Y has to be flipped as well because it's part of the projection/camera matrix used in transform.js
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
             mat4.perspective(proj, fovy, aspectRatio, zNear, zFar);
             mat4.scale(proj, proj, [1, -1, 1]);
             mat4.translate(proj, proj, [0, 0, elevation]);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
             mat4.rotateZ(proj, proj, rotation);
             mat4.invert(invProj, proj);
 
@@ -107,7 +110,7 @@ describe('primitives', () => {
         });
 
         test('No intersection between aabb and frustum', () => {
-            const frustum = createTestCameraFrustum(Math.PI / 2, 1.0, 0.1, 100.0, -5);
+            const frustum = createTestCameraFrustum(Math.PI / 2, 1.0, 0.1, 100.0, -5, 0);
 
             const aabbList = [
                 new Aabb(vec3.fromValues(-6, 0, 0), vec3.fromValues(-5.5, 0, 0)),
@@ -126,9 +129,11 @@ describe('primitives', () => {
             const invProj = new Float64Array(16);
             // Note that left handed coordinate space is used where z goes towards the sky.
             // Y has to be flipped as well because it's part of the projection/camera matrix used in transform.js
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
             mat4.perspective(proj, fovy, aspectRatio, zNear, zFar);
             mat4.scale(proj, proj, [1, -1, 1]);
             mat4.translate(proj, proj, [0, 0, elevation]);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
             mat4.rotateZ(proj, proj, rotation);
             mat4.invert(invProj, proj);
 
@@ -157,7 +162,9 @@ describe('primitives', () => {
             ];
 
             // Round numbers to mitigate the precision loss
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             frustum.points = frustum.points.map(array => array.map(n => Math.round(n * 10) / 10));
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             frustum.planes = frustum.planes.map(array => array.map(n => Math.round(n * 1000) / 1000));
 
             const expectedFrustumPlanes = [
@@ -263,7 +270,7 @@ describe('primitives', () => {
                 expect(vec3.fromValues(0.8, 0, 0.60000050)).toEqual(point);
 
                 r.pos = vec3.fromValues(1, 1, 1);
-                r.dir = vec3.normalize([] as any, vec3.fromValues(-1, -1, -1));
+                r.dir = vec3.normalize([], vec3.fromValues(-1, -1, -1));
                 intersection = r.closestPointOnSphere(vec3.fromValues(0, 0, 0), 1.0, point);
                 expect(intersection).toBeTruthy();
                 expect(vec3.fromValues(0.57735026, 0.57735026, 0.57735026)).toEqual(point);

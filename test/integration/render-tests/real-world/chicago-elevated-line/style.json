@@ -2,6 +2,7 @@
   "version": 8,
   "metadata": {
     "test": {
+      "spriteFormat": "raster",
       "width": 512,
       "height": 512,
       "tessellationStep": 16,
@@ -39,7 +40,8 @@
         ["setCenter", [-87.6842445, 41.8683965] ],
         ["wait"],
         ["wait"]
-      ]
+      ],
+      "tickets": ["https://github.com/mapbox/mapbox-gl-native/issues/10412"]
     }
   },
   "sources": {},

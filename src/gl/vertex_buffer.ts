@@ -1,11 +1,12 @@
-import assert from 'assert';
+import assert from '../style-spec/util/assert';
 
 import type {
     StructArray,
     StructArrayMember
 } from '../util/struct_array';
-import type Program from '../render/program';
 import type Context from '../gl/context';
+
+export type AttributeLocator = {getAttributeLocation: (gl: WebGL2RenderingContext, name: string) => number};
 
 /**
  * @enum {string} AttributeType
@@ -13,14 +14,14 @@ import type Context from '../gl/context';
  * @readonly
  */
 const AttributeType = {
-    Int8:   'BYTE',
-    Uint8:  'UNSIGNED_BYTE',
-    Int16:  'SHORT',
+    Int8: 'BYTE',
+    Uint8: 'UNSIGNED_BYTE',
+    Int16: 'SHORT',
     Uint16: 'UNSIGNED_SHORT',
-    Int32:  'INT',
+    Int32: 'INT',
     Uint32: 'UNSIGNED_INT',
     Float32: 'FLOAT'
-};
+} as const;
 
 /**
  * The `VertexBuffer` class turns a `StructArray` into a WebGL buffer. Each member of the StructArray's
@@ -61,18 +62,21 @@ class VertexBuffer {
         this.context.bindVertexBuffer.set(this.buffer);
     }
 
-    updateData(array: StructArray) {
+    // Uploads elements [start, end) of the array; the whole array by default.
+    updateData(array: StructArray, start: number = 0, end: number = array.length) {
+        if (start === end) return;
         assert(array.length === this.length);
+        assert(start >= 0 && start <= end && end <= array.length);
         const gl = this.context.gl;
         this.bind();
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, array.arrayBuffer);
+        const bytesPerElement = array.bytesPerElement;
+        gl.bufferSubData(gl.ARRAY_BUFFER, start * bytesPerElement, array.uint8, start * bytesPerElement, (end - start) * bytesPerElement);
     }
 
-    enableAttributes(gl: WebGL2RenderingContext, program: Program<any>) {
-        for (let j = 0; j < this.attributes.length; j++) {
-            const member = this.attributes[j];
-            const attribIndex: number | undefined = program.attributes[member.name];
-            if (attribIndex !== undefined) {
+    enableAttributes(gl: WebGL2RenderingContext, program: AttributeLocator) {
+        for (const member of this.attributes) {
+            const attribIndex = program.getAttributeLocation(gl, member.name);
+            if (attribIndex !== -1) {
                 gl.enableVertexAttribArray(attribIndex);
             }
         }
@@ -84,30 +88,40 @@ class VertexBuffer {
      * @param program The active WebGL program.
      * @param vertexOffset Index of the starting vertex of the segment.
      */
-    setVertexAttribPointers(gl: WebGL2RenderingContext, program: Program<any>, vertexOffset?: number | null) {
-        for (let j = 0; j < this.attributes.length; j++) {
-            const member = this.attributes[j];
-            const attribIndex: number | undefined = program.attributes[member.name];
-
-            if (attribIndex !== undefined) {
-                gl.vertexAttribPointer(
-                    attribIndex,
-                    member.components,
-                    (gl as any)[AttributeType[member.type]],
-                    false,
-                    this.itemSize,
-                    member.offset + (this.itemSize * (vertexOffset || 0))
-                );
+    setVertexAttribPointers(gl: WebGL2RenderingContext, program: AttributeLocator, vertexOffset?: number | null) {
+        for (const member of this.attributes) {
+            const attribIndex = program.getAttributeLocation(gl, member.name);
+            if (attribIndex !== -1) {
+                const byteOffset = member.offset + (this.itemSize * (vertexOffset || 0));
+                // Floats and normalized integers are both read as floats in the shader, so they go
+                // through vertexAttribPointer. Plain integer types use vertexAttribIPointer.
+                if (member.type === 'Float32' || member.normalized) {
+                    gl.vertexAttribPointer(
+                        attribIndex,
+                        member.components,
+                        gl[AttributeType[member.type]],
+                        !!member.normalized,
+                        this.itemSize,
+                        byteOffset
+                    );
+                } else {
+                    gl.vertexAttribIPointer(
+                        attribIndex,
+                        member.components,
+                        gl[AttributeType[member.type]],
+                        this.itemSize,
+                        byteOffset
+                    );
+                }
             }
         }
     }
 
-    setVertexAttribDivisor(gl: WebGL2RenderingContext, program: Program<any>, value: number) {
+    setVertexAttribDivisor(gl: WebGL2RenderingContext, program: AttributeLocator, value: number) {
         for (let j = 0; j < this.attributes.length; j++) {
-            const member = this.attributes[j];
-            const attribIndex: number | undefined = program.attributes[member.name];
-
-            if (attribIndex !== undefined && this.instanceCount && this.instanceCount > 0) {
+            const member = this.attributes[j]!;
+            const attribIndex = program.getAttributeLocation(gl, member.name);
+            if (attribIndex !== -1 && this.instanceCount && this.instanceCount > 0) {
                 gl.vertexAttribDivisor(attribIndex, value);
             }
         }

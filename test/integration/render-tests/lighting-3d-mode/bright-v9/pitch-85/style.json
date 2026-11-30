@@ -2,9 +2,9 @@
   "version": 8,
   "metadata": {
     "test": {
+      "spriteFormat": "raster",
       "width": 512,
       "height": 512,
-      "allowed": 0.00075,
       "operations": [
         [
           "setStyle",
@@ -38,6 +38,9 @@
             }
           ]
         ]
+      ],
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.00075}
       ]
     }
   },

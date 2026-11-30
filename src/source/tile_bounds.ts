@@ -1,19 +1,35 @@
 import {LngLatBounds} from '../geo/lng_lat';
 import {mercatorXfromLng, mercatorYfromLat} from '../geo/mercator_coordinate';
 
+import type {TileJSON} from '../types/tilejson';
 import type {CanonicalTileID} from './tile_id';
 
-class TileBounds {
-    bounds: LngLatBounds;
-    minzoom: number;
-    maxzoom: number;
+function contains(bounds: LngLatBounds, tileID: CanonicalTileID): boolean {
+    const worldSize = Math.pow(2, tileID.z);
 
-    constructor(bounds: [number, number, number, number], minzoom?: number | null, maxzoom?: number | null) {
-        this.bounds = LngLatBounds.convert(this.validateBounds(bounds));
-        this.minzoom = minzoom || 0;
-        this.maxzoom = maxzoom || 24;
+    const minX = Math.floor(mercatorXfromLng(bounds.getWest()) * worldSize);
+    const minY = Math.floor(mercatorYfromLat(bounds.getNorth()) * worldSize);
+    const maxX = Math.ceil(mercatorXfromLng(bounds.getEast()) * worldSize);
+    const maxY = Math.ceil(mercatorYfromLat(bounds.getSouth()) * worldSize);
+
+    const hit = tileID.x >= minX && tileID.x < maxX && tileID.y >= minY && tileID.y < maxY;
+    return hit;
+}
+
+class TileBounds {
+    readonly bounds: LngLatBounds | null;
+    readonly extraBounds: LngLatBounds[] | null;
+    readonly minzoom: number;
+    readonly maxzoom: number;
+
+    constructor(tileJSON: Pick<TileJSON, 'bounds' | 'extra_bounds' | 'minzoom' | 'maxzoom'>) {
+        this.bounds = tileJSON.bounds ? LngLatBounds.convert(this.validateBounds(tileJSON.bounds)) : null;
+        this.extraBounds = tileJSON.extra_bounds && tileJSON.extra_bounds.length > 0 ? tileJSON.extra_bounds.map(b => LngLatBounds.convert(this.validateBounds(b))) : null;
+        this.minzoom = tileJSON.minzoom || 0;
+        this.maxzoom = tileJSON.maxzoom || 24;
     }
 
+    // left, bottom, right, top
     validateBounds(bounds: [number, number, number, number]): [number, number, number, number] {
         // make sure the bounds property contains valid longitude and latitudes
         if (!Array.isArray(bounds) || bounds.length !== 4) return [-180, -90, 180, 90];
@@ -21,15 +37,25 @@ class TileBounds {
     }
 
     contains(tileID: CanonicalTileID): boolean {
-        const worldSize = Math.pow(2, tileID.z);
-        const level = {
-            minX: Math.floor(mercatorXfromLng(this.bounds.getWest()) * worldSize),
-            minY: Math.floor(mercatorYfromLat(this.bounds.getNorth()) * worldSize),
-            maxX: Math.ceil(mercatorXfromLng(this.bounds.getEast()) * worldSize),
-            maxY: Math.ceil(mercatorYfromLat(this.bounds.getSouth()) * worldSize)
-        };
-        const hit = tileID.x >= level.minX && tileID.x < level.maxX && tileID.y >= level.minY && tileID.y < level.maxY;
-        return hit;
+        if (tileID.z > this.maxzoom || tileID.z < this.minzoom) {
+            return false;
+        }
+
+        if (this.bounds && !contains(this.bounds, tileID)) {
+            return false;
+        }
+
+        if (!this.extraBounds) {
+            return true;
+        }
+
+        for (const bounds of this.extraBounds) {
+            if (contains(bounds, tileID)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 

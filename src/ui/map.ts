@@ -1,10 +1,11 @@
 import {version} from '../../package.json';
-import {asyncAll, deepEqual, extend, bindAll, warnOnce, uniqueId, isSafariWithAntialiasingBug} from '../util/util';
+import {asyncAll, clone, deepEqual, bindAll, warnOnce, uniqueId} from '../util/util';
 import browser from '../util/browser';
 import * as DOM from '../util/dom';
 import {getImage, ResourceType} from '../util/ajax';
 import {
     RequestManager,
+    parseAccessToken,
     mapSessionAPI,
     mapLoadEvent,
     getMapSessionAPI,
@@ -13,12 +14,14 @@ import {
     postStyleLoadEvent,
     AUTH_ERR_MSG,
     storeAuthState,
-    removeAuthState
+    removeAuthState,
+    metricsEvent
 } from '../util/mapbox';
 import Style from '../style/style';
-import IndoorManager from '../style/indoor_manager';
 import EvaluationParameters from '../style/evaluation_parameters';
-import Painter from '../render/painter';
+import Painter, {createProgramRecordingDuringLoad} from '../render/painter';
+import {createProgramStepsMeasurement, measureProgramSteps} from '../render/precompile_step_costs';
+import {Lite} from '../../modules/lite_main';
 import Transform from '../geo/transform';
 import Hash from './hash';
 import HandlerManager from './handler_manager';
@@ -27,37 +30,41 @@ import LngLat, {LngLatBounds} from '../geo/lng_lat';
 import Point from '@mapbox/point-geometry';
 import AttributionControl from './control/attribution_control';
 import LogoControl from './control/logo_control';
-import {supported} from '@mapbox/mapbox-gl-supported';
+import {webGLContextAttributes} from '@mapbox/mapbox-gl-supported';
 import {RGBAImage} from '../util/image';
 import {Event, ErrorEvent} from '../util/evented';
 import {MapMouseEvent} from './events';
 import TaskQueue from '../util/task_queue';
-import webpSupported from '../util/webp_supported';
-import {PerformanceUtils, PerformanceMarkers} from '../util/performance';
+import {PerformanceUtils} from '../util/performance';
 import {LivePerformanceMarkers, LivePerformanceUtils} from '../util/live_performance';
 import EasedVariable from '../util/eased_variable';
+import {DebugModule, prepareDebug} from '../../modules/debug';
 import {GLOBE_ZOOM_THRESHOLD_MAX} from '../geo/projection/globe_constants';
 import {setCacheLimits} from '../util/tile_request_cache';
 import {Debug} from '../util/debug';
 import config from '../util/config';
 import {isFQID} from '../util/fqid';
 import defaultLocale from './default_locale';
-import {TrackedParameters} from '../tracked-parameters/tracked_parameters';
-import {TrackedParametersMock} from '../tracked-parameters/tracked_parameters_base';
+import {DevTools} from './control/devtools';
 import {InteractionSet} from './interactions';
+import {ImageId} from '../style-spec/expression/types/image_id';
 
+import type {PerformanceStatistics, PerformanceStatisticsOptions} from '../util/performance_statistics';
+import type {EmissiveColorPrecision, ProgramRecordingDuringLoad} from '../render/painter';
+import type {ProgramSteps, ProgramStepsMeasurement} from '../render/precompile_step_costs';
 import type Marker from '../ui/marker';
+import type {AnimationFrameProvider} from './animation_frame_provider';
 import type Popup from '../ui/popup';
 import type SourceCache from '../source/source_cache';
 import type {MapEventType, MapEventOf} from './events';
 import type {PointLike} from '../types/point-like';
 import type {FeatureState} from '../style-spec/expression/index';
-import type {RequestTransformFunction} from '../util/mapbox';
+import type {AJAXError, RequestTransformFunction} from '../util/ajax';
 import type {LngLatLike, LngLatBoundsLike} from '../geo/lng_lat';
-import type CustomStyleLayer from '../style/style_layer/custom_style_layer';
 import type {CustomLayerInterface} from '../style/style_layer/custom_style_layer';
 import type {StyleImageInterface, StyleImageMetadata} from '../style/style_image';
-import type {StyleOptions, StyleSetterOptions, AnyLayer, FeatureSelector, SourceSelector, QueryRenderedFeaturesParams, QueryRenderedFeaturesetParams} from '../style/style';
+import type {StyleOptions, StyleSetterOptions, AnyLayer, FeatureSelector, SourceSelector, QueryRenderedFeaturesParams, QueryRenderedFeaturesetParams, LayerProperty, PlacementAlgorithmName} from '../style/style';
+import type {FontstackCompositing} from '../style/glyph_loader';
 import type ScrollZoomHandler from './handler/scroll_zoom';
 import type {ScrollZoomHandlerOptions} from './handler/scroll_zoom';
 import type BoxZoomHandler from './handler/box_zoom';
@@ -82,6 +89,7 @@ import type {
     LightsSpecification,
     TerrainSpecification,
     FogSpecification,
+    TransitionSpecification,
     SnowSpecification,
     RainSpecification,
     SourceSpecification,
@@ -91,25 +99,49 @@ import type {
     ConfigSpecification,
     SchemaSpecification,
     ColorThemeSpecification,
+    TerrainSpecificationUpdate,
 } from '../style-spec/types';
-import type {Source, SourceClass} from '../source/source';
+import type {Source} from '../source/source';
 import type {EasingOptions} from './camera';
 import type {ContextOptions} from '../gl/context';
 import type {GeoJSONFeature, FeaturesetDescriptor, TargetFeature, TargetDescriptor} from '../util/vectortile_to_geojson';
-import type {ITrackedParameters} from '../tracked-parameters/tracked_parameters_base';
 import type {Callback} from '../types/callback';
 import type {Interaction} from './interactions';
 import type {SpriteFormat} from '../render/image_manager';
+import type {PitchRotateKey} from './handler_manager';
+import type {CustomSourceInterface} from '../source/custom_source';
+import type {CanvasSourceSpecification} from '../source/canvas_source';
+import type {RasterQueryParameters, RasterQueryResult} from '../source/raster_array_tile_source';
+import type {IndoorTileOptions} from '../style/indoor_data';
 
 export type ControlPosition = 'top-left' | 'top' | 'top-right' | 'right' | 'bottom-right' | 'bottom' | 'bottom-left' | 'left';
-/* eslint-disable no-use-before-define */
+
+export type ControlOffset = {
+    x?: number;
+    y?: number;
+};
+
+export type AddControlOptions = {
+    position?: ControlPosition;
+    offset?: ControlOffset;
+};
+
 export interface IControl {
     readonly onAdd: (map: Map) => HTMLElement;
     readonly onRemove: (map: Map) => void;
     readonly getDefaultPosition?: () => ControlPosition;
     readonly _setLanguage?: (language?: string | string[]) => void;
 }
-/* eslint-enable no-use-before-define */
+
+function applyControlOffset(element: HTMLElement, position: ControlPosition, offset?: ControlOffset) {
+    const x = offset && offset.x !== undefined ? `${Math.max(0, offset.x)}px` : '';
+    const y = offset && offset.y !== undefined ? `${Math.max(0, offset.y)}px` : '';
+
+    element.style.marginLeft = position.includes('left') ? x : '';
+    element.style.marginRight = position.includes('right') ? x : '';
+    element.style.marginTop = position.includes('top') ? y : '';
+    element.style.marginBottom = position.includes('bottom') ? y : '';
+}
 
 // Public API type for the Map#setStyle options
 // as opposite to the internal StyleOptions type
@@ -120,13 +152,14 @@ export type SetStyleOptions = {
     };
     localFontFamily: StyleOptions['localFontFamily'];
     localIdeographFontFamily: StyleOptions['localIdeographFontFamily'];
+    fontstackCompositing?: FontstackCompositing;
 };
 
 type Listener<T extends MapEventType> = (event: MapEventOf<T>) => void;
 
-type DelegatedListener = {
+type DelegatedListener<T extends MapEventType = MapEventType> = {
     targets: string[] | TargetDescriptor;
-    listener: Listener<MapEventType>;
+    listener: Listener<T>;
     delegates: {[T in MapEventType]?: Listener<T>};
 };
 
@@ -201,15 +234,25 @@ export type MapOptions = {
     contextCreateOptions?: ContextOptions;
     devtools?: boolean;
     precompilePrograms?: boolean;
+    // Whether to record programs during a load.
+    recordProgramsDuringLoad?: boolean;
+    // Precompile list entries whose programs' build steps to measure, in this order.
+    measureProgramSteps?: Array<string>;
     repaint?: boolean;
     fadeDuration?: number;
+    placementAlgorithm?: PlacementAlgorithmName;
     localFontFamily?: string;
     localIdeographFontFamily?: string;
+    fontstackCompositing?: FontstackCompositing;
     performanceMetricsCollection?: boolean;
     tessellationStep?: number;
     scaleFactor?: number;
-    spriteFormat?: SpriteFormat;
+    pitchRotateKey?: PitchRotateKey;
+    animationFrameProvider?: AnimationFrameProvider;
+    emissiveColorPrecision?: EmissiveColorPrecision;
 };
+
+const CSS_MATRIX_RE = /matrix.*\((.+)\)/;
 
 const defaultMinZoom = -2;
 const defaultMaxZoom = 22;
@@ -218,7 +261,7 @@ const defaultMaxZoom = 22;
 const defaultMinPitch = 0;
 const defaultMaxPitch = 85;
 
-const defaultOptions: Omit<MapOptions, 'container'> = {
+const defaultOptions = {
     center: [0, 0],
     zoom: 0,
     bearing: 0,
@@ -255,12 +298,13 @@ const defaultOptions: Omit<MapOptions, 'container'> = {
     trackResize: true,
     renderWorldCopies: true,
     refreshExpiredTiles: true,
-    minTileCacheSize: null,
-    maxTileCacheSize: null,
+    minTileCacheSize: (null as number | null)!,
+    maxTileCacheSize: (null as number | null)!,
     localIdeographFontFamily: 'sans-serif',
-    localFontFamily: null,
-    transformRequest: null,
-    accessToken: null,
+    localFontFamily: (null as string | null)!,
+    fontstackCompositing: 'client',
+    transformRequest: (null as RequestTransformFunction | null)!,
+    accessToken: (null as string | null)!,
     fadeDuration: 300,
     respectPrefersReducedMotion: true,
     crossSourceCollisions: true,
@@ -268,8 +312,8 @@ const defaultOptions: Omit<MapOptions, 'container'> = {
     testMode: false,
     precompilePrograms: true,
     scaleFactor: 1.0,
-    spriteFormat: 'auto',
-};
+    emissiveColorPrecision: 'approximate'
+} satisfies Omit<MapOptions, 'container'>;
 
 /**
  * The `Map` object represents the map on your page. It exposes methods
@@ -280,7 +324,6 @@ const defaultOptions: Omit<MapOptions, 'container'> = {
  * Then Mapbox GL JS initializes the map on the page and returns your `Map`
  * object.
  *
- * @extends Evented
  * @param {Object} options
  * @param {HTMLElement|string} options.container The HTML element in which Mapbox GL JS will render the map, or the element's string `id`. The specified element must have no children.
  * @param {number} [options.minZoom=0] The minimum zoom level of the map (0-24).
@@ -339,7 +382,7 @@ const defaultOptions: Omit<MapOptions, 'container'> = {
  * @param {string} [options.logoPosition='bottom-left'] A string representing the position of the Mapbox wordmark on the map. Valid options are `top-left`,`top-right`, `bottom-left`, `bottom-right`.
  * @param {boolean} [options.failIfMajorPerformanceCaveat=false] If `true`, map creation will fail if the performance of Mapbox GL JS would be dramatically worse than expected (a software renderer would be used).
  * @param {boolean} [options.preserveDrawingBuffer=false] If `true`, the map's canvas can be exported to a PNG using `map.getCanvas().toDataURL()`. This is `false` by default as a performance optimization.
- * @param {boolean} [options.antialias=false] If `true`, the gl context will be created with [MSAA antialiasing](https://en.wikipedia.org/wiki/Multisample_anti-aliasing), which can be useful for antialiasing custom layers. This is `false` by default as a performance optimization.
+ * @param {boolean} [options.antialias=false] If `true`, the gl context will be created with [MSAA antialiasing](https://en.wikipedia.org/wiki/Multisample_anti-aliasing). This is `false` by default as a performance optimization.
  * @param {boolean} [options.refreshExpiredTiles=true] If `false`, the map won't attempt to re-request tiles once they expire per their HTTP `cacheControl`/`expires` headers.
  * @param {LngLatBoundsLike} [options.maxBounds=null] If set, the map will be constrained to the given bounds.
  * @param {boolean | Object} [options.scrollZoom=true] If `true`, the "scroll to zoom" interaction is enabled. An `Object` value is passed as options to {@link ScrollZoomHandler#enable}.
@@ -350,6 +393,7 @@ const defaultOptions: Omit<MapOptions, 'container'> = {
  * @param {boolean} [options.doubleClickZoom=true] If `true`, the "double click to zoom" interaction is enabled (see {@link DoubleClickZoomHandler}).
  * @param {boolean | Object} [options.touchZoomRotate=true] If `true`, the "pinch to rotate and zoom" interaction is enabled. An `Object` value is passed as options to {@link TouchZoomRotateHandler#enable}.
  * @param {boolean | Object} [options.touchPitch=true] If `true`, the "drag to pitch" interaction is enabled. An `Object` value is passed as options to {@link TouchPitchHandler}.
+ * @param {'Control' | 'Alt' | 'Shift' | 'Meta'} [options.pitchRotateKey='Control'] Allows overriding the keyboard modifier key used for pitch/rotate interactions from `Control` to another modifier key.
  * @param {boolean} [options.cooperativeGestures] If `true`, scroll zoom will require pressing the ctrl or ⌘ key while scrolling to zoom map, and touch pan will require using two fingers while panning to move the map. Touch pitch will require three fingers to activate if enabled.
  * @param {boolean} [options.trackResize=true] If `true`, the map will automatically resize when the browser window resizes.
  * @param {boolean} [options.performanceMetricsCollection=true] If `true`, mapbox-gl will collect and send performance metrics.
@@ -383,17 +427,31 @@ const defaultOptions: Omit<MapOptions, 'container'> = {
  * @param {string} [options.localFontFamily=null] Defines a CSS
  * font-family for locally overriding generation of all glyphs. Font settings from the map's style will be ignored, except for font-weight keywords (light/regular/medium/bold).
  * If set, this option overrides the setting in localIdeographFontFamily.
+ * @param {'client' | 'server'} [options.fontstackCompositing='client'] Controls how multi-font fontstacks are composited.
+ * When `'client'` (the default), each font in a comma-separated fontstack is loaded individually and missing glyphs are filled from subsequent fallback fonts on the client.
+ * When `'server'`, the full fontstack string is passed as-is to the glyph server, which must support server-side fontstack composition.
  * @param {RequestTransformFunction} [options.transformRequest=null] A callback run before the Map makes a request for an external URL. The callback can be used to modify the url, set headers, or set the credentials property for cross-origin requests.
- * Expected to return a {@link RequestParameters} object with a `url` property and optionally `headers` and `credentials` properties.
+ * Expected to return a {@link RequestParameters} object with a `url` property and optionally `headers` and `credentials` properties, or a `Promise` resolving to one. Returning a `Promise` lets the callback resolve values asynchronously before each request, for example to refresh an auth token.
+ * The callback receives a third `options` argument with an optional `signal` ({@link AbortSignal}) that aborts when the request is cancelled.
  * @param {boolean} [options.collectResourceTiming=false] If `true`, Resource Timing API information will be collected for requests made by GeoJSON and Vector Tile web workers (this information is normally inaccessible from the main Javascript thread). Information will be returned in a `resourceTiming` property of relevant `data` events.
- * @param {number} [options.fadeDuration=300] Controls the duration of the fade-in/fade-out animation for label collisions, in milliseconds. This setting affects all symbol layers. This setting does not affect the duration of runtime styling transitions or raster tile cross-fading.
+ * @param {number} [options.fadeDuration=300] Controls the duration of the fade-in/fade-out animation of labels when symbol placement changes, in milliseconds. This setting affects all symbol layers. This setting does not affect the duration of runtime styling transitions or raster tile cross-fading.
  * @param {boolean} [options.respectPrefersReducedMotion=true] If set to `true`, the map will respect the user's `prefers-reduced-motion` browser setting and apply a reduced motion mode, minimizing animations and transitions. When set to `false`, the map will always ignore the `prefers-reduced-motion` settings, regardless of the user's preference, making all animations essential.
  * @param {boolean} [options.crossSourceCollisions=true] If `true`, symbols from multiple sources can collide with each other during collision detection. If `false`, collision detection is run separately for the symbols in each source.
  * @param {string} [options.accessToken=null] If specified, map will use this [token](https://docs.mapbox.com/help/glossary/access-token/) instead of the one defined in `mapboxgl.accessToken`.
  * @param {Object} [options.locale=null] A patch to apply to the default localization table for UI strings such as control tooltips. The `locale` object maps namespaced UI string IDs to translated strings in the target language;
  * see [`src/ui/default_locale.js`](https://github.com/mapbox/mapbox-gl-js/blob/main/src/ui/default_locale.js) for an example with all supported string IDs. The object may specify all UI strings (thereby adding support for a new translation) or only a subset of strings (thereby patching the default translation table).
  * @param {boolean} [options.testMode=false] Silences errors and warnings generated due to an invalid accessToken, useful when using the library to write unit tests.
- * @param {'raster' | 'icon_set' | 'auto'} [options.spriteFormat='auto'] The format of the image sprite to use. If set to `'auto'`, vector iconset will be used for all mapbox-hosted sprites and raster sprite for all custom URLs.
+ * @param {number} [options.scaleFactor=1] The scale factor for text and icon sizes in symbol layers.
+ * A value greater than `1` increases label sizes, useful for improving accessibility or adjusting
+ * for high-density displays. The scale factor is clamped per-layer by `text-size-scale-range`
+ * and `icon-size-scale-range` style properties.
+ * This option is experimental and may change in future releases.
+ * @param {'approximate' | 'exact'} [options.emissiveColorPrecision='approximate'] Controls how precisely emissive color is preserved when compositing draped layers (e.g. Raster, hillshade, background) over terrain or globe.
+ * When `'approximate'` (the default), emissive color is approximated during compositing.
+ * When `'exact'`, emissive color is fully preserved. This has a performance impact due to higher texture memory usage (4 channels instead of 1).
+ * This option is experimental and may change in future releases.
+ * @param {PlacementAlgorithmName} [options.placementAlgorithm='default'] Selects the symbol placement pipeline. `'global'` uses the new whole-frame placement pipeline instead of the legacy per-tile one.
+ * The `'global'` value is experimental, incomplete, and may change in future releases.
  * @param {ProjectionSpecification} [options.projection='mercator'] The [projection](https://docs.mapbox.com/mapbox-gl-js/style-spec/projection/) the map should be rendered in.
  * Supported projections are:
  * * [Albers](https://en.wikipedia.org/wiki/Albers_projection) equal-area conic projection as `albers`
@@ -405,6 +463,7 @@ const defaultOptions: Omit<MapOptions, 'container'> = {
  * * [Natural Earth](https://en.wikipedia.org/wiki/Natural_Earth_projection) pseudocylindrical map projection as `naturalEarth`
  * * [Winkel Tripel](https://en.wikipedia.org/wiki/Winkel_tripel_projection) azimuthal map projection as `winkelTripel`
  * Conic projections such as Albers and Lambert have configurable `center` and `parallels` properties that allow developers to define the region in which the projection has minimal distortion; see the example for how to configure these properties.
+ * @param {AnimationFrameProvider} [options.animationFrameProvider=null] If set, the map schedules repaints through this provider instead of `window.requestAnimationFrame`.
  * @example
  * const map = new mapboxgl.Map({
  *     container: 'map', // container ID
@@ -423,21 +482,28 @@ const defaultOptions: Omit<MapOptions, 'container'> = {
  *         }
  *     }
  * });
+ * @example
+ * const map = new mapboxgl.Map({
+ *     container: 'map',
+ *     style: 'mapbox://styles/mapbox/streets-v11',
+ *     // `transformRequest` may also be async: await a value, then return the rewritten request.
+ *     transformRequest: async (url, resourceType, options) => {
+ *         const token = await getFreshToken({signal: options && options.signal});
+ *         return {url: `${url}?token=${token}`};
+ *     }
+ * });
  * @see [Example: Display a map on a webpage](https://docs.mapbox.com/mapbox-gl-js/example/simple-map/)
  * @see [Example: Display a map with a custom style](https://docs.mapbox.com/mapbox-gl-js/example/custom-style-id/)
  * @see [Example: Check if Mapbox GL JS is supported](https://docs.mapbox.com/mapbox-gl-js/example/check-for-support/)
  */
 export class Map extends Camera {
-    style: Style;
-    indoor: IndoorManager;
-    painter: Painter;
-    handlers?: HandlerManager;
-
+    style?: Style;
+    painter!: Painter;
     _container: HTMLElement;
-    _missingCSSCanary: HTMLElement;
-    _canvasContainer: HTMLElement;
-    _controlContainer: HTMLElement;
-    _controlPositions: {
+    _missingCSSCanary!: HTMLElement;
+    _canvasContainer!: HTMLElement;
+    _controlContainer!: HTMLElement;
+    _controlPositions!: {
         [p in ControlPosition]?: HTMLElement;
     };
     _interactive?: boolean;
@@ -451,32 +517,41 @@ export class Map extends Camera {
     _showQueryGeometry?: boolean;
     _showCollisionBoxes?: boolean;
     _showPadding?: boolean;
+    _showTimestamps?: boolean;
+    _showCameraDebug?: boolean;
+    _cameraDebugElement?: HTMLElement | null;
+    _showLightDebug?: boolean;
+    _showModelBounds?: boolean;
     _showTileAABBs?: boolean;
-    _showOverdrawInspector: boolean;
+    _showOverdrawInspector!: boolean;
     _repaint?: boolean;
-    _vertices?: boolean;
-    _canvas: HTMLCanvasElement;
+    _canvas!: HTMLCanvasElement;
     _minTileCacheSize?: number;
     _maxTileCacheSize?: number;
-    _frame?: Cancelable;
-    _renderNextFrame?: boolean;
+    _animationFrameProvider?: AnimationFrameProvider;
+    _frame?: Cancelable | null;
+    _renderNextFrame?: boolean | null;
     _styleDirty?: boolean;
     _sourcesDirty?: boolean;
     _placementDirty?: boolean;
-    _scaleFactorChanged?: boolean;
-    _loaded: boolean;
-    _fullyLoaded: boolean; // accounts for placement finishing as well
+    _loaded!: boolean;
+    _fullyLoaded!: boolean; // accounts for placement finishing as well
     _trackResize: boolean;
     _preserveDrawingBuffer: boolean;
     _failIfMajorPerformanceCaveat: boolean;
     _antialias: boolean;
     _refreshExpiredTiles: boolean;
-    _hash: Hash;
-    _delegatedListeners: {[type: string]: DelegatedListener[]};
+    _hash!: Hash;
+    _delegatedListeners!: {[type: string]: DelegatedListener[]};
     _fullscreenchangeEvent: 'fullscreenchange' | 'webkitfullscreenchange';
     _isInitialLoad: boolean;
-    _shouldCheckAccess: boolean;
+    _shouldCheckAccess!: boolean;
     _fadeDuration: number;
+    _placementAlgorithm: PlacementAlgorithmName;
+    // Test-only. While any source still has incomplete tiles, no placement runs at all,
+    // so the first (and only) placement pass sees the full tile set and cannot be biased by tile arrival order.
+    // Set by the render-test harness (test/integration/render-tests/utils.ts).
+    _staticMode: boolean;
     _crossSourceCollisions: boolean;
     _collectResourceTiming: boolean;
     _renderTaskQueue: TaskQueue;
@@ -485,13 +560,15 @@ export class Map extends Camera {
     _markers: Array<Marker>;
     _popups: Array<Popup>;
     _logoControl: IControl;
+    _indoorControl!: IControl;
     _mapId: number;
     _localIdeographFontFamily: string;
     _localFontFamily?: string;
+    _fontstackCompositing: FontstackCompositing;
     _requestManager: RequestManager;
     _locale: Partial<typeof defaultLocale>;
-    _removed: boolean;
-    _speedIndexTiming: boolean;
+    _removed!: boolean;
+    _performanceStatisticsRequest: object | undefined;
     _clickTolerance: number;
     _cooperativeGestures: boolean;
     _silenceAuthErrors: boolean;
@@ -507,77 +584,82 @@ export class Map extends Camera {
     _performanceMetricsCollection: boolean;
     _tessellationStep?: number;
     _precompilePrograms: boolean;
+    // Recording of programs during a load.
+    _programRecordingDuringLoad: ProgramRecordingDuringLoad | null;
+    _programStepsMeasurement: ProgramStepsMeasurement | null;
     _interactions: InteractionSet;
     _scaleFactor: number;
+    _tokenExpiration?: number;
 
     // `_useExplicitProjection` indicates that a projection is set by a call to map.setProjection()
     _useExplicitProjection: boolean;
 
-    /** @section {Interaction handlers} */
+    /** @section Interaction handlers */
 
     /**
      * The map's {@link ScrollZoomHandler}, which implements zooming in and out with a scroll wheel or trackpad.
      * Find more details and examples using `scrollZoom` in the {@link ScrollZoomHandler} section.
      */
-    scrollZoom: ScrollZoomHandler;
+    scrollZoom!: ScrollZoomHandler;
 
     /**
      * The map's {@link BoxZoomHandler}, which implements zooming using a drag gesture with the Shift key pressed.
      * Find more details and examples using `boxZoom` in the {@link BoxZoomHandler} section.
      */
-    boxZoom: BoxZoomHandler;
+    boxZoom!: BoxZoomHandler;
 
     /**
      * The map's {@link DragRotateHandler}, which implements rotating the map while dragging with the right
      * mouse button or with the Control key pressed. Find more details and examples using `dragRotate`
      * in the {@link DragRotateHandler} section.
      */
-    dragRotate: DragRotateHandler;
+    dragRotate!: DragRotateHandler;
 
     /**
      * The map's {@link DragPanHandler}, which implements dragging the map with a mouse or touch gesture.
      * Find more details and examples using `dragPan` in the {@link DragPanHandler} section.
      */
-    dragPan: DragPanHandler;
+    dragPan!: DragPanHandler;
 
     /**
      * The map's {@link KeyboardHandler}, which allows the user to zoom, rotate, and pan the map using keyboard
      * shortcuts. Find more details and examples using `keyboard` in the {@link KeyboardHandler} section.
      */
-    keyboard: KeyboardHandler;
+    keyboard!: KeyboardHandler;
 
     /**
      * The map's {@link DoubleClickZoomHandler}, which allows the user to zoom by double clicking.
      * Find more details and examples using `doubleClickZoom` in the {@link DoubleClickZoomHandler} section.
      */
-    doubleClickZoom: DoubleClickZoomHandler;
+    doubleClickZoom!: DoubleClickZoomHandler;
 
     /**
      * The map's {@link TouchZoomRotateHandler}, which allows the user to zoom or rotate the map with touch gestures.
      * Find more details and examples using `touchZoomRotate` in the {@link TouchZoomRotateHandler} section.
      */
-    touchZoomRotate: TouchZoomRotateHandler;
+    touchZoomRotate!: TouchZoomRotateHandler;
 
     /**
      * The map's {@link TouchPitchHandler}, which allows the user to pitch the map with touch gestures.
      * Find more details and examples using `touchPitch` in the {@link TouchPitchHandler} section.
      */
-    touchPitch: TouchPitchHandler;
+    touchPitch!: TouchPitchHandler;
 
     _contextCreateOptions: ContextOptions;
-    _tp: ITrackedParameters;
 
     // Current frame id, iterated on each render
     _frameId: number;
 
     _spriteFormat: SpriteFormat;
 
+    _emissiveColorPrecision: EmissiveColorPrecision;
+
     constructor(options: MapOptions) {
         LivePerformanceUtils.mark(LivePerformanceMarkers.create);
 
         const initialOptions = options;
 
-        options = extend({}, defaultOptions, options);
+        options = {...defaultOptions, ...options};
 
         if (options.minZoom != null && options.maxZoom != null && options.minZoom > options.maxZoom) {
             throw new Error(`maxZoom must be greater than or equal to minZoom`);
@@ -595,31 +677,28 @@ export class Map extends Camera {
             throw new Error(`maxPitch must be less than or equal to ${defaultMaxPitch}`);
         }
 
-        // disable antialias with OS/iOS 15.4 and 15.5 due to rendering bug
-        if (options.antialias && isSafariWithAntialiasingBug(window)) {
-            options.antialias = false;
-            warnOnce('Antialiasing is disabled for this WebGL context to avoid browser bug: https://github.com/mapbox/mapbox-gl-js/issues/11609');
-        }
-
-        const transform = new Transform(options.minZoom, options.maxZoom, options.minPitch, options.maxPitch, options.renderWorldCopies);
-        // @ts-expect-error - TS2345 - Argument of type 'MapOptions' is not assignable to parameter of type '{ bearingSnap: number; respectPrefersReducedMotion?: boolean; }'.
+        const transform = new Transform(options.minZoom, options.maxZoom, options.minPitch, options.maxPitch, options.renderWorldCopies, null, null);
         super(transform, options);
+
+        this._animationFrameProvider = options.animationFrameProvider;
 
         this._repaint = !!options.repaint;
         this._interactive = options.interactive;
         this._minTileCacheSize = options.minTileCacheSize;
         this._maxTileCacheSize = options.maxTileCacheSize;
-        this._failIfMajorPerformanceCaveat = options.failIfMajorPerformanceCaveat;
-        this._preserveDrawingBuffer = options.preserveDrawingBuffer;
-        this._antialias = options.antialias;
-        this._trackResize = options.trackResize;
-        this._bearingSnap = options.bearingSnap;
-        this._refreshExpiredTiles = options.refreshExpiredTiles;
-        this._fadeDuration = options.fadeDuration;
+        this._failIfMajorPerformanceCaveat = options.failIfMajorPerformanceCaveat!;
+        this._preserveDrawingBuffer = options.preserveDrawingBuffer!;
+        this._antialias = options.antialias!;
+        this._trackResize = options.trackResize!;
+        this._bearingSnap = options.bearingSnap!;
+        this._refreshExpiredTiles = options.refreshExpiredTiles!;
+        this._fadeDuration = options.fadeDuration!;
+        this._placementAlgorithm = options.placementAlgorithm || 'default';
+        this._staticMode = false;
         this._isInitialLoad = true;
-        this._crossSourceCollisions = options.crossSourceCollisions;
-        this._collectResourceTiming = options.collectResourceTiming;
-        this._language = this._parseLanguage(options.language);
+        this._crossSourceCollisions = options.crossSourceCollisions!;
+        this._collectResourceTiming = options.collectResourceTiming!;
+        this._language = this._parseLanguage(options.language)!;
         this._worldview = options.worldview;
         this._renderTaskQueue = new TaskQueue();
         this._domRenderTaskQueue = new TaskQueue();
@@ -627,16 +706,17 @@ export class Map extends Camera {
         this._markers = [];
         this._popups = [];
         this._mapId = uniqueId();
-        this._locale = extend({}, defaultLocale, options.locale);
-        this._clickTolerance = options.clickTolerance;
-        this._cooperativeGestures = options.cooperativeGestures;
-        this._performanceMetricsCollection = options.performanceMetricsCollection;
+        this._locale = {...defaultLocale, ...options.locale};
+        this._clickTolerance = options.clickTolerance!;
+        this._cooperativeGestures = options.cooperativeGestures!;
+        this._performanceMetricsCollection = options.performanceMetricsCollection!;
         this._tessellationStep = options.tessellationStep;
         this._containerWidth = 0;
         this._containerHeight = 0;
         this._showParseStatus = true;
-        this._precompilePrograms = options.precompilePrograms;
-        this._scaleFactorChanged = false;
+        this._precompilePrograms = options.precompilePrograms!;
+        this._programRecordingDuringLoad = options.recordProgramsDuringLoad ? createProgramRecordingDuringLoad(browser.now()) : null;
+        this._programStepsMeasurement = options.measureProgramSteps ? createProgramStepsMeasurement(options.measureProgramSteps) : null;
 
         this._averageElevationLastSampledAt = -Infinity;
         this._averageElevationExaggeration = 0;
@@ -648,13 +728,16 @@ export class Map extends Camera {
         this._useExplicitProjection = false; // Fallback to stylesheet by default
 
         this._frameId = 0;
+        this._emissiveColorPrecision = options.emissiveColorPrecision!;
 
-        this._scaleFactor = options.scaleFactor;
+        this._scaleFactor = options.scaleFactor!;
 
         this._requestManager = new RequestManager(options.transformRequest, options.accessToken, options.testMode);
+        const tokenData = parseAccessToken(options.accessToken || config.ACCESS_TOKEN);
+        if (tokenData && 'atlas' in tokenData && typeof tokenData.atlas === 'number') this._tokenExpiration = tokenData.atlas;
         this._silenceAuthErrors = !!options.testMode;
         if (options.contextCreateOptions) {
-            this._contextCreateOptions = Object.assign({}, options.contextCreateOptions);
+            this._contextCreateOptions = {...options.contextCreateOptions};
         } else {
             this._contextCreateOptions = {};
         }
@@ -681,7 +764,7 @@ export class Map extends Camera {
             this.setMaxBounds(options.maxBounds);
         }
 
-        this._spriteFormat = options.spriteFormat;
+        this._spriteFormat = 'auto';
 
         bindAll([
             '_onWindowOnline',
@@ -694,40 +777,16 @@ export class Map extends Camera {
 
         this._setupContainer();
 
-        Debug.run(() => {
-            if (options.devtools) {
-                this._tp = new TrackedParameters(this);
-            }
-        });
-        if (!this._tp) {
-            this._tp = new TrackedParametersMock();
-        }
-
-        this._tp.registerParameter(this, ["Debug"], "showOverdrawInspector");
-        this._tp.registerParameter(this, ["Debug"], "showTileBoundaries");
-        this._tp.registerParameter(this, ["Debug"], "showParseStatus");
-        this._tp.registerParameter(this, ["Debug"], "repaint");
-        this._tp.registerParameter(this, ["Debug"], "showTileAABBs");
-        this._tp.registerParameter(this, ["Debug"], "showPadding");
-        this._tp.registerParameter(this, ["Debug"], "showCollisionBoxes", {noSave: true});
-        this._tp.registerParameter(this.transform, ["Debug"], "freezeTileCoverage", {noSave: true}, () => {
-            this._update();
-        });
-        this._tp.registerParameter(this, ["Debug", "Wireframe"], "showTerrainWireframe");
-        this._tp.registerParameter(this, ["Debug", "Wireframe"], "showLayers2DWireframe");
-        this._tp.registerParameter(this, ["Debug", "Wireframe"], "showLayers3DWireframe");
-        this._tp.registerParameter(this, ["Scaling"], "_scaleFactor", {min: 0.1, max: 10.0, step: 0.1}, () => {
-            this.setScaleFactor(this._scaleFactor);
-        });
-
         this._setupPainter();
         if (this.painter === undefined) {
             throw new Error(`Failed to initialize WebGL.`);
         }
 
+        this.on('telemetry', ({type, target, eventType, ...data}) => metricsEvent.postMetricsEvent(this._requestManager._customAccessToken, {...data, event: eventType}));
         this.on('move', () => this._update(false));
         this.on('moveend', () => this._update(false));
         this.on('zoom', () => this._update(true));
+        this.on('pitch', () => this._update(!!this.style && this.style.hasCameraDependentConfig()));
 
         this._fullscreenchangeEvent = 'onfullscreenchange' in document ?
             'fullscreenchange' :
@@ -739,26 +798,29 @@ export class Map extends Camera {
         window.addEventListener(this._fullscreenchangeEvent, this._onWindowResize, false);
         window.addEventListener('visibilitychange', this._onVisibilityChange, false);
 
-        // @ts-expect-error - TS2345 - Argument of type 'MapOptions' is not assignable to parameter of type '{ interactive: boolean; pitchWithRotate: boolean; clickTolerance: number; bearingSnap: number; }'.
-        this.handlers = new HandlerManager(this, options);
+        this.handlers = new HandlerManager(this, options as MapOptions & typeof defaultOptions);
 
         this._localFontFamily = options.localFontFamily;
-        this._localIdeographFontFamily = options.localIdeographFontFamily;
+        this._localIdeographFontFamily = options.localIdeographFontFamily!;
+        this._fontstackCompositing = options.fontstackCompositing!;
 
         if (options.style || !options.testMode) {
             const style = options.style || config.DEFAULT_STYLE;
             this.setStyle(style, {
                 config: options.config,
                 localFontFamily: this._localFontFamily,
-                localIdeographFontFamily: this._localIdeographFontFamily
+                localIdeographFontFamily: this._localIdeographFontFamily,
+                fontstackCompositing: this._fontstackCompositing
             });
+        }
+
+        if (this._precompilePrograms && !options.recordProgramsDuringLoad && !options.measureProgramSteps) {
+            this.painter.initListPrecompiler(() => !!this._frame);
         }
 
         if (options.projection) {
             this.setProjection(options.projection);
         }
-
-        this.indoor = new IndoorManager(this);
 
         const hashName = (typeof options.hash === 'string' && options.hash) || undefined;
         if (options.hash) this._hash = (new Hash(hashName)).addTo(this);
@@ -779,7 +841,7 @@ export class Map extends Camera {
             const bounds = options.bounds;
             if (bounds) {
                 this.resize();
-                this.fitBounds(bounds, extend({}, options.fitBoundsOptions, {duration: 0}));
+                this.fitBounds(bounds, {...options.fitBoundsOptions, duration: 0});
             }
         }
 
@@ -793,9 +855,10 @@ export class Map extends Camera {
 
         this.on('style.load', () => {
             if (this.transform.unmodified) {
-                this.jumpTo((this.style.stylesheet as unknown));
+                this.jumpTo(((this.style!.stylesheet as unknown)!));
             }
             this._postStyleLoadEvent();
+            this._postStyleWithAppearanceEvent();
         });
 
         this.on('data', (event) => {
@@ -808,6 +871,14 @@ export class Map extends Camera {
         });
 
         this._interactions = new InteractionSet(this);
+
+        Debug.run(() => {
+            // eslint-disable-next-line no-warning-comments
+            // TODO: deprecate the `devtools` map option in favor of programmatic addition of the DevTools control
+            if (options.devtools) {
+                this.addControl(new DevTools());
+            }
+        });
     }
 
     /*
@@ -820,22 +891,45 @@ export class Map extends Camera {
         return this._mapId;
     }
 
-    /** @section {Controls} */
+    /** @section Controls */
 
     /**
      * Adds an {@link IControl} to the map, calling `control.onAdd(this)`.
      *
      * @param {IControl} control The {@link IControl} to add.
-     * @param {string} [position] Position on the map to which the control will be added.
-     * Valid values are `'top-left'`, `'top'`, `'top-right'`, `'right'`, `'bottom-right'`,
+     * @param {string | AddControlOptions} [positionOrOptions] Position on the map to which the
+     * control will be added, or an options object.
+     * Valid position values are `'top-left'`, `'top'`, `'top-right'`, `'right'`, `'bottom-right'`,
      * `'bottom'`, `'bottom-left'`, and `'left'`. Defaults to `'top-right'`.
+     * @param {string} [positionOrOptions.position] Position on the map to which the control will be added.
+     * @param {Object} [positionOrOptions.offset] An offset, in pixels, to apply to the control's outer
+     * element in addition to the default spacing from the edges of the map.
+     * @param {number} [positionOrOptions.offset.x] Offset away from whichever horizontal edge the control
+     * is anchored to. Has no effect on positions centered horizontally (`'top'`, `'bottom'`). Negative
+     * values are clamped to `0`.
+     * @param {number} [positionOrOptions.offset.y] Offset away from whichever vertical edge the control
+     * is anchored to. Has no effect on positions centered vertically (`'left'`, `'right'`). Negative
+     * values are clamped to `0`.
      * @returns {Map} Returns itself to allow for method chaining.
      * @example
      * // Add zoom and rotation controls to the map.
      * map.addControl(new mapboxgl.NavigationControl());
+     * @example
+     * // Add a control offset from its corner.
+     * map.addControl(new mapboxgl.NavigationControl(), {position: 'top-right', offset: {x: 8, y: 8}});
      * @see [Example: Display map navigation controls](https://www.mapbox.com/mapbox-gl-js/example/navigation/)
      */
-    addControl(control: IControl, position?: ControlPosition): this {
+    addControl(control: IControl, positionOrOptions?: ControlPosition | AddControlOptions): this {
+        let position: ControlPosition | undefined;
+        let offset: ControlOffset | undefined;
+
+        if (typeof positionOrOptions === 'string') {
+            position = positionOrOptions;
+        } else if (positionOrOptions) {
+            position = positionOrOptions.position;
+            offset = positionOrOptions.offset;
+        }
+
         if (position === undefined) {
             if (control.getDefaultPosition) {
                 position = control.getDefaultPosition();
@@ -850,8 +944,10 @@ export class Map extends Camera {
         const controlElement = control.onAdd(this);
         this._controls.push(control);
 
-        const positionContainer = this._controlPositions[position];
-        if (position.indexOf('bottom') !== -1) {
+        applyControlOffset(controlElement, position, offset);
+
+        const positionContainer = this._controlPositions[position]!;
+        if (position.includes('bottom')) {
             positionContainer.insertBefore(controlElement, positionContainer.firstChild);
         } else {
             positionContainer.appendChild(controlElement);
@@ -898,7 +994,7 @@ export class Map extends Camera {
      * // added === true
      */
     hasControl(control: IControl): boolean {
-        return this._controls.indexOf(control) > -1;
+        return this._controls.includes(control);
     }
 
     /**
@@ -945,7 +1041,7 @@ export class Map extends Camera {
         return this._canvas;
     }
 
-    /** @section {Map constraints} */
+    /** @section Map constraints */
 
     /**
      * Resizes the map according to the dimensions of its
@@ -965,7 +1061,7 @@ export class Map extends Camera {
      * const mapDiv = document.getElementById('map');
      * if (mapDiv.style.visibility === true) map.resize();
      */
-    resize(eventData?: object): this {
+    resize(eventData: object = {}): this {
         this._updateContainerDimensions();
 
         // do nothing if container remained the same size
@@ -1000,7 +1096,7 @@ export class Map extends Camera {
      * @example
      * const bounds = map.getBounds();
      */
-    getBounds(): LngLatBounds | null {
+    getBounds(): LngLatBounds {
         return this.transform.getBounds();
     }
 
@@ -1063,7 +1159,7 @@ export class Map extends Camera {
      */
     setMinZoom(minZoom?: number | null): this {
 
-        minZoom = minZoom === null || minZoom === undefined ? defaultMinZoom : minZoom;
+        minZoom = minZoom ?? defaultMinZoom;
 
         if (minZoom >= defaultMinZoom && minZoom <= this.transform.maxZoom) {
             this.transform.minZoom = minZoom;
@@ -1072,9 +1168,9 @@ export class Map extends Camera {
             if (this.getZoom() < minZoom) {
                 this.setZoom(minZoom);
             } else {
-                this.fire(new Event('zoomstart'))
-                    .fire(new Event('zoom'))
-                    .fire(new Event('zoomend'));
+                this.fire(new Event('zoomstart', {}))
+                    .fire(new Event('zoom', {}))
+                    .fire(new Event('zoomend', {}));
             }
 
             return this;
@@ -1104,7 +1200,7 @@ export class Map extends Camera {
      */
     setMaxZoom(maxZoom?: number | null): this {
 
-        maxZoom = maxZoom === null || maxZoom === undefined ? defaultMaxZoom : maxZoom;
+        maxZoom = maxZoom ?? defaultMaxZoom;
 
         if (maxZoom >= this.transform.minZoom) {
             this.transform.maxZoom = maxZoom;
@@ -1113,9 +1209,9 @@ export class Map extends Camera {
             if (this.getZoom() > maxZoom) {
                 this.setZoom(maxZoom);
             } else {
-                this.fire(new Event('zoomstart'))
-                    .fire(new Event('zoom'))
-                    .fire(new Event('zoomend'));
+                this.fire(new Event('zoomstart', {}))
+                    .fire(new Event('zoom', {}))
+                    .fire(new Event('zoomend', {}));
             }
 
             return this;
@@ -1144,22 +1240,22 @@ export class Map extends Camera {
      */
     setMinPitch(minPitch?: number | null): this {
 
-        minPitch = minPitch === null || minPitch === undefined ? defaultMinPitch : minPitch;
+        minPitch = minPitch ?? defaultMinPitch;
 
         if (minPitch < defaultMinPitch) {
             throw new Error(`minPitch must be greater than or equal to ${defaultMinPitch}`);
         }
 
-        if (minPitch >= defaultMinPitch && minPitch <= this.transform.maxPitch) {
+        if (minPitch <= this.transform.maxPitch) {
             this.transform.minPitch = minPitch;
             this._update();
 
             if (this.getPitch() < minPitch) {
                 this.setPitch(minPitch);
             } else {
-                this.fire(new Event('pitchstart'))
-                    .fire(new Event('pitch'))
-                    .fire(new Event('pitchend'));
+                this.fire(new Event('pitchstart', {}))
+                    .fire(new Event('pitch', {}))
+                    .fire(new Event('pitchend', {}));
             }
 
             return this;
@@ -1189,7 +1285,7 @@ export class Map extends Camera {
      */
     setMaxPitch(maxPitch?: number | null): this {
 
-        maxPitch = maxPitch === null || maxPitch === undefined ? defaultMaxPitch : maxPitch;
+        maxPitch = maxPitch ?? defaultMaxPitch;
 
         if (maxPitch > defaultMaxPitch) {
             throw new Error(`maxPitch must be less than or equal to ${defaultMaxPitch}`);
@@ -1202,9 +1298,9 @@ export class Map extends Camera {
             if (this.getPitch() > maxPitch) {
                 this.setPitch(maxPitch);
             } else {
-                this.fire(new Event('pitchstart'))
-                    .fire(new Event('pitch'))
-                    .fire(new Event('pitchend'));
+                this.fire(new Event('pitchstart', {}))
+                    .fire(new Event('pitch', {}))
+                    .fire(new Event('pitchend', {}));
             }
 
             return this;
@@ -1222,37 +1318,66 @@ export class Map extends Camera {
     getMaxPitch(): number { return this.transform.maxPitch; }
 
     /**
-     * Returns the map's current scale factor.
+     * Returns the map's current scale factor for symbol sizing.
      *
-     * @returns {number} Returns the map's scale factor.
-     * @private
+     * The scale factor multiplies text and icon sizes in symbol layers, useful for
+     * accessibility or adapting to different display densities.
+     * This method is experimental and may change in future releases.
+     *
+     * @memberof Map#
+     * @returns {number} The map's current scale factor (default `1`).
+     * @experimental
      *
      * @example
      * const scaleFactor = map.getScaleFactor();
+     *
+     * @see {@link Map#setScaleFactor}
+     * @see [text-size-scale-range](https://docs.mapbox.com/style-spec/reference/layers/#layout-symbol-text-size-scale-range)
      */
     getScaleFactor(): number {
         return this._scaleFactor;
     }
 
     /**
-     * Sets the map's scale factor.
+     * Sets the map's scale factor for symbol sizing.
      *
-     * @param {number} scaleFactor The scale factor to set.
+     * The scale factor multiplies text and icon sizes in symbol layers. This is useful for
+     * improving accessibility (larger labels for users with vision impairments) or adjusting
+     * label sizes for different display densities.
+     *
+     * The effective scale factor for each symbol layer is clamped to that layer's
+     * `text-size-scale-range` and `icon-size-scale-range` properties,
+     * allowing fine-grained control over which layers scale and by how much.
+     *
+     * Calling this method triggers a re-layout of symbol layers whose effective scale factor changed.
+     * This method is experimental and may change in future releases.
+     *
+     * @memberof Map#
+     * @param {number} scaleFactor The scale factor to apply (default `1`). Values greater
+     * than `1` increase sizes; values less than `1` decrease sizes.
      * @returns {Map} Returns itself to allow for method chaining.
-     * @private
+     * @experimental
      *
      * @example
-     *
+     * // Increase map labels for accessibility (clamped by text-size-scale-range)
      * map.setScaleFactor(2);
+     *
+     * @example
+     * // Reset to default size
+     * map.setScaleFactor(1);
+     *
+     * @see {@link Map#getScaleFactor}
+     * @see [text-size-scale-range](https://docs.mapbox.com/style-spec/reference/layers/#layout-symbol-text-size-scale-range)
+     * @see [icon-size-scale-range](https://docs.mapbox.com/style-spec/reference/layers/#layout-symbol-icon-size-scale-range)
      */
     setScaleFactor(scaleFactor: number): this {
         this._scaleFactor = scaleFactor;
-        this.painter.scaleFactor = scaleFactor;
-        this._tp.refreshUI();
 
-        this._scaleFactorChanged = true;
+        if (this.style) {
+            this.style._setLabelPlacementStale();
+        }
 
-        this.style._updateFilteredLayers((layer) => layer.type === 'symbol');
+        this.style!._updateFilteredLayers((layer) => layer.type === 'symbol');
         this._update(true);
         return this;
     }
@@ -1297,7 +1422,6 @@ export class Map extends Camera {
     /**
      * Returns the map's language, which is used for translating map labels and UI components.
      *
-     * @private
      * @returns {undefined | string | string[]} Returns the map's language code.
      * @example
      * const language = map.getLanguage();
@@ -1310,7 +1434,7 @@ export class Map extends Camera {
         if (language === 'auto') return navigator.language;
         if (Array.isArray(language)) return language.length === 0 ?
             undefined :
-            language.map(l => l === 'auto' ? navigator.language : l);
+            language.map(l => (l === 'auto' ? navigator.language : l));
 
         return language;
     }
@@ -1318,13 +1442,12 @@ export class Map extends Camera {
     /**
      * Sets the map's language, which is used for translating map labels and UI components.
      *
-     * @private
      * @param {'auto' | string | string[]} [language] A string representing the desired language used for the map's labels and UI components. Languages can only be set on Mapbox vector tile sources.
-     *  Valid language strings must be a [BCP-47 language code](https://en.wikipedia.org/wiki/IETF_language_tag#List_of_subtags). Unsupported BCP-47 codes will not include any translations. Invalid codes will result in an recoverable error.
-     *  If a label has no translation for the selected language, it will display in the label's local language.
-     *  If param is set to `auto`, GL JS will select a user's preferred language as determined by the browser's [`window.navigator.language`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/language) property.
-     *  If the `locale` property is not set separately, this language will also be used to localize the UI for supported languages.
-     *  If param is set to `undefined` or `null`, it will remove the current map language and reset the language used for translating map labels and UI components.
+     * Valid language strings must be a [BCP-47 language code](https://en.wikipedia.org/wiki/IETF_language_tag#List_of_subtags). Unsupported BCP-47 codes will not include any translations. Invalid codes will result in an recoverable error.
+     * If a label has no translation for the selected language, it will display in the label's local language.
+     * If param is set to `auto`, GL JS will select a user's preferred language as determined by the browser's [`window.navigator.language`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/language) property.
+     * If the `locale` property is not set separately, this language will also be used to localize the UI for supported languages.
+     * If param is set to `undefined` or `null`, it will remove the current map language and reset the language used for translating map labels and UI components.
      * @returns {Map} Returns itself to allow for method chaining.
      * @example
      * map.setLanguage('es');
@@ -1341,7 +1464,7 @@ export class Map extends Camera {
     setLanguage(language?: 'auto' | (string & NonNullable<unknown>) | string[]): this {
         const newLanguage = this._parseLanguage(language);
         if (!this.style || newLanguage === this._language) return this;
-        this._language = newLanguage;
+        this._language = newLanguage!;
 
         this.style.reloadSources();
 
@@ -1357,7 +1480,6 @@ export class Map extends Camera {
     /**
      * Returns the code for the map's worldview.
      *
-     * @private
      * @returns {string} Returns the map's worldview code.
      * @example
      * const worldview = map.getWorldview();
@@ -1369,12 +1491,11 @@ export class Map extends Camera {
     /**
      * Sets the map's worldview.
      *
-     * @private
      * @param {string} [worldview] A string representing the desired worldview.
-     *  A worldview determines the way that certain disputed boundaries are rendered.
-     *  Valid worldview strings must be an [ISO alpha-2 country code](https://en.wikipedia.org/wiki/ISO_3166-1#Current_codes).
-     *  Unsupported ISO alpha-2 codes will fall back to the TileJSON's default worldview. Invalid codes will result in a recoverable error.
-     *  If param is set to `undefined` or `null`, it will cause the map to fall back to the TileJSON's default worldview.
+     * A worldview determines the way that certain disputed boundaries are rendered.
+     * Valid worldview strings must be an [ISO alpha-2 country code](https://en.wikipedia.org/wiki/ISO_3166-1#Current_codes).
+     * Unsupported ISO alpha-2 codes will fall back to the TileJSON's default worldview. Invalid codes will result in a recoverable error.
+     * If param is set to `undefined` or `null`, it will cause the map to fall back to the TileJSON's default worldview.
      * @returns {Map} Returns itself to allow for method chaining.
      * @example
      * map.setWorldview('JP');
@@ -1385,13 +1506,14 @@ export class Map extends Camera {
     setWorldview(worldview?: string | null): this {
         if (!this.style || worldview === this._worldview) return this;
 
-        this._worldview = worldview;
-        this.style.reloadSources();
+        this._worldview = worldview!;
+        this._styleDirty = true;
+        this.style.setWorldview(worldview);
 
         return this;
     }
 
-    /** @section {Point conversion} */
+    /** @section Point conversion */
 
     /**
      * Returns a [projection](https://docs.mapbox.com/mapbox-gl-js/style-spec/projection/) object that defines the current map projection.
@@ -1435,40 +1557,26 @@ export class Map extends Camera {
      * @see [Example: Use different map projections for web maps](https://docs.mapbox.com/mapbox-gl-js/example/projections/)
      */
     setProjection(projection?: ProjectionSpecification | null | string): this {
+        // The precompile lists are recorded with the style's own projection,
+        // different projections result in largely different programs needed.
+        if (this.painter) this.painter.stopListPrecompiler('contextAlive');
         this._lazyInitEmptyStyle();
 
         if (!projection) {
             projection = null;
         } else if (typeof projection === 'string') {
-            projection = ({name: projection} as ProjectionSpecification);
+            projection = {name: projection} as ProjectionSpecification;
         }
 
         this._useExplicitProjection = !!projection;
-        // @ts-expect-error - TS2345 - Argument of type 'string | ProjectionSpecification' is not assignable to parameter of type 'ProjectionSpecification'.
-        return this._prioritizeAndUpdateProjection(projection, this.style.projection);
+        return this._prioritizeAndUpdateProjection(projection, this.style!.projection);
     }
 
     _updateProjectionTransition() {
-        // The projection isn't globe, we can skip updating the transition
-        if (this.getProjection().name !== 'globe') {
-            return;
-        }
-
-        const tr = this.transform;
-        const projection = tr.projection.name;
-        let projectionHasChanged;
-
-        if (projection === 'globe' && tr.zoom >= GLOBE_ZOOM_THRESHOLD_MAX) {
-            tr.setMercatorFromTransition();
-            projectionHasChanged = true;
-        } else if (projection === 'mercator' && tr.zoom < GLOBE_ZOOM_THRESHOLD_MAX) {
-            tr.setProjection({name: 'globe'});
-            projectionHasChanged = true;
-        }
-
-        if (projectionHasChanged) {
-            this.style.applyProjectionUpdate();
-            this.style._forceSymbolLayerUpdate();
+        if (this.transform.updateProjectionTransition()) {
+            this.style!.applyProjectionUpdate();
+            this.style!._forceSymbolLayerUpdate();
+            this._update(true);
         }
     }
 
@@ -1486,7 +1594,8 @@ export class Map extends Camera {
     }
 
     _updateProjection(projection: ProjectionSpecification): this {
-        let projectionHasChanged;
+        let projectionHasChanged: boolean | undefined;
+        const oldMercatorFromTransition = this.transform.mercatorFromTransition;
 
         if (projection.name === 'globe' && this.transform.zoom >= GLOBE_ZOOM_THRESHOLD_MAX) {
             projectionHasChanged = this.transform.setMercatorFromTransition();
@@ -1494,11 +1603,15 @@ export class Map extends Camera {
             projectionHasChanged = this.transform.setProjection(projection);
         }
 
-        this.style.applyProjectionUpdate();
+        this.style!.applyProjectionUpdate();
 
-        if (projectionHasChanged) {
+        // If we were in a transition state but the new projection is not globe
+        // we need to ensure that we cleaned the globe projection tiles cache
+        const mercatorWasInTransition = this.transform.getProjection().name === 'mercator' && oldMercatorFromTransition !== this.transform.mercatorFromTransition;
+
+        if (projectionHasChanged || mercatorWasInTransition) {
             this.painter.clearBackgroundTiles();
-            this.style.clearSources();
+            this.style!.clearSources();
 
             this._update(true);
             this._forceMarkerAndPopupUpdate(true);
@@ -1516,14 +1629,14 @@ export class Map extends Camera {
      * the `x` and `y` components of the returned {@link Point} are set to Number.MAX_VALUE.
      *
      * @param {LngLatLike} lnglat The geographical location to project.
-     * @param {number} altitude The height above sea level.
+     * @param {number} altitude (optional) altitude above the map plane in meters.
      * @returns {Point} The {@link Point} corresponding to `lnglat`, relative to the map's `container`.
      * @example
      * const coordinate = [-122.420679, 37.772537];
      * const point = map.project(coordinate);
      */
     project(lnglat: LngLatLike, altitude?: number): Point {
-        return this.transform.locationPoint3D(LngLat.convert(lnglat), (altitude || 0));
+        return this.transform.locationPoint3D(LngLat.convert(lnglat), altitude);
     }
 
     /**
@@ -1533,7 +1646,7 @@ export class Map extends Camera {
      * to the point.
      *
      * @param {PointLike} point The pixel coordinates to unproject.
-     *@param {number} altitude The height above sea level.
+     * @param {number} altitude (optional) altitude above the map plane in meters.
      * @returns {LngLat} The {@link LngLat} corresponding to `point`.
      * @example
      * map.on('click', (e) => {
@@ -1542,10 +1655,10 @@ export class Map extends Camera {
      * });
      */
     unproject(point: PointLike, altitude?: number): LngLat {
-        return this.transform.pointLocation3D(Point.convert(point), (altitude || 0));
+        return this.transform.pointLocation3D(Point.convert(point), altitude);
     }
 
-    /** @section {Movement state} */
+    /** @section Movement state */
 
     /**
      * Returns true if the map is panning, zooming, rotating, or pitching due to a camera animation or user gesture.
@@ -1584,9 +1697,9 @@ export class Map extends Camera {
         return (this.handlers && this.handlers._isDragging()) || false;
     }
 
-    _createDelegatedListener<T extends MapEventType>(type: T, targets: string[] | TargetDescriptor, listener: Listener<T>): DelegatedListener {
+    _createDelegatedListener<T extends MapEventType>(type: T, targets: string[] | TargetDescriptor, listener: Listener<T>): DelegatedListener<T> {
         const queryRenderedFeatures = (point: PointLike | [PointLike, PointLike]) => {
-            let features = [];
+            let features: Array<GeoJSONFeature | TargetFeature> = [];
 
             if (Array.isArray(targets)) {
                 const filteredLayers = targets.filter(layerId => this.getLayer(layerId));
@@ -1608,7 +1721,7 @@ export class Map extends Camera {
                     mousein = false;
                 } else if (!mousein) {
                     mousein = true;
-                    listener.call(this, new MapMouseEvent(type, this, e.originalEvent, {features}));
+                    listener.call(this, new MapMouseEvent(type, this, e.originalEvent, {features}) as unknown as MapEventOf<T>);
                 }
             };
 
@@ -1627,14 +1740,14 @@ export class Map extends Camera {
                     mousein = true;
                 } else if (mousein) {
                     mousein = false;
-                    listener.call(this, new MapMouseEvent(type, this, e.originalEvent));
+                    listener.call(this, new MapMouseEvent(type, this, e.originalEvent) as unknown as MapEventOf<T>);
                 }
             };
 
             const mouseout = (e: MapMouseEvent) => {
                 if (mousein) {
                     mousein = false;
-                    listener.call(this, new MapMouseEvent(type, this, e.originalEvent));
+                    listener.call(this, new MapMouseEvent(type, this, e.originalEvent) as unknown as MapEventOf<T>);
                 }
             };
 
@@ -1646,7 +1759,7 @@ export class Map extends Camera {
                 if (features.length) {
                     // Here we need to mutate the original event, so that preventDefault works as expected.
                     e.features = features;
-                    listener.call(this, e);
+                    listener.call(this, e as unknown as MapEventOf<T>);
                     delete e.features;
                 }
             };
@@ -1655,7 +1768,7 @@ export class Map extends Camera {
         }
     }
 
-    /** @section {Working with events} */
+    /** @section Working with events */
 
     /**
      * Adds a listener for events of a specified type,
@@ -1772,7 +1885,7 @@ export class Map extends Camera {
      */
     override on<T extends MapEventType | (string & {})>(type: T, listener: Listener<Extract<T, MapEventType>>): this;
     override on<T extends MapEventType | (string & {})>(type: T, targets: string | string[] | TargetDescriptor, listener: Listener<Extract<T, MapEventType>>): this;
-    override on<T extends MapEventType | (string & {})>(type: T, targets: string | string[] | TargetDescriptor | Listener<Extract<T, MapEventType>>, listener?: Listener<Extract<T, MapEventType>>): this {
+    override on<T extends MapEventType |(string & {})>(type: T, targets: string | string[] | TargetDescriptor | Listener<Extract<T, MapEventType>>, listener?: Listener<Extract<T, MapEventType>>): this {
         if (typeof targets === 'function' || listener === undefined) {
             return super.on(type as MapEventType, targets as Listener<MapEventType>);
         }
@@ -1782,14 +1895,14 @@ export class Map extends Camera {
             return this;
         }
 
-        const delegatedListener = this._createDelegatedListener(type as MapEventType, targets, listener);
+        const delegatedListener = this._createDelegatedListener(type as MapEventType, targets, listener as Listener<MapEventType>);
 
         this._delegatedListeners = this._delegatedListeners || {};
         this._delegatedListeners[type] = this._delegatedListeners[type] || [];
         this._delegatedListeners[type].push(delegatedListener);
 
         for (const event in delegatedListener.delegates) {
-            this.on(event as T, delegatedListener.delegates[event]);
+            this.on(event as T, delegatedListener.delegates[event as MapEventType] as Listener<Extract<T, MapEventType>>);
         }
 
         return this;
@@ -1838,20 +1951,20 @@ export class Map extends Camera {
     override once<T extends MapEventType | (string & {})>(type: T, listener: Listener<Extract<T, MapEventType>>): this;
     override once<T extends MapEventType | (string & {})>(type: T, targets: string | string[] | TargetDescriptor): Promise<MapEventOf<Extract<T, MapEventType>>>;
     override once<T extends MapEventType | (string & {})>(type: T, targets: string | string[] | TargetDescriptor, listener: Listener<Extract<T, MapEventType>>): this;
-    override once<T extends MapEventType | (string & {})>(type: T, targets?: string | string[] | TargetDescriptor | Listener<Extract<T, MapEventType>>, listener?: Listener<Extract<T, MapEventType>>): this | Promise<MapEventOf<Extract<T, MapEventType>>> {
+    override once<T extends MapEventType |(string & {})>(type: T, targets?: string | string[] | TargetDescriptor | Listener<Extract<T, MapEventType>>, listener?: Listener<Extract<T, MapEventType>>): this | Promise<MapEventOf<Extract<T, MapEventType>>> {
         if (typeof targets === 'function' || listener === undefined) {
             return super.once(type as MapEventType, targets as Listener<MapEventType>);
         }
 
         if (typeof targets === 'string') targets = [targets];
-        if (!this._areTargetsValid(targets)) {
+        if (!this._areTargetsValid(targets!)) {
             return this;
         }
 
-        const delegatedListener = this._createDelegatedListener(type as MapEventType, targets, listener);
+        const delegatedListener = this._createDelegatedListener(type as MapEventType, targets!, listener as Listener<MapEventType>);
 
         for (const event in delegatedListener.delegates) {
-            this.once(event as T, delegatedListener.delegates[event]);
+            this.once(event as T, delegatedListener.delegates[event as MapEventType] as Listener<Extract<T, MapEventType>>);
         }
 
         return this;
@@ -1884,7 +1997,7 @@ export class Map extends Camera {
      */
     override off<T extends MapEventType | (string & {})>(type: T, listener: Listener<Extract<T, MapEventType>>): this;
     override off<T extends MapEventType | (string & {})>(type: T, targets: string | string[] | TargetDescriptor, listener: Listener<Extract<T, MapEventType>>): this;
-    override off<T extends MapEventType | (string & {})>(type: T, targets: string | string[] | TargetDescriptor | Listener<Extract<T, MapEventType>>, listener?: Listener<Extract<T, MapEventType>>): this {
+    override off<T extends MapEventType |(string & {})>(type: T, targets: string | string[] | TargetDescriptor | Listener<Extract<T, MapEventType>>, listener?: Listener<Extract<T, MapEventType>>): this {
         if (typeof targets === 'function' || listener === undefined) {
             return super.off(type as MapEventType, targets as Listener<MapEventType>);
         }
@@ -1896,10 +2009,10 @@ export class Map extends Camera {
 
         const removeDelegatedListeners = (listeners: Array<DelegatedListener>) => {
             for (let i = 0; i < listeners.length; i++) {
-                const delegatedListener = listeners[i];
+                const delegatedListener = listeners[i]!;
                 if (delegatedListener.listener === listener && areTargetsEqual(delegatedListener.targets, targets)) {
                     for (const event in delegatedListener.delegates) {
-                        this.off(event as T, delegatedListener.delegates[event]);
+                        this.off(event as T, delegatedListener.delegates[event as MapEventType] as Listener<Extract<T, MapEventType>>);
                     }
                     listeners.splice(i, 1);
                     return this;
@@ -1915,7 +2028,7 @@ export class Map extends Camera {
         return this;
     }
 
-    /** @section {Querying features} */
+    /** @section Querying features */
 
     /**
      * Returns an array of [GeoJSON](http://geojson.org/)
@@ -1971,6 +2084,8 @@ export class Map extends Camera {
      * rectangle, even if the highway extends into other tiles, and the portion of the highway within each map tile
      * will be returned as a separate feature. Similarly, a point feature near a tile boundary may appear in multiple
      * tiles due to tile buffering.
+     *
+     * For model layers, id or a property "id" is required to be specified per feature in the source.
      *
      * @example
      * // Find all features at a point
@@ -2046,7 +2161,7 @@ export class Map extends Camera {
         if (options.target) {
             featuresetIsValid = this._isTargetValid(options.target);
             if (featuresetIsValid && !options.layers) {
-                return this.style.queryRenderedFeatureset(geometry, options as QueryRenderedFeaturesetParams, this.transform);
+                return this.style.queryRenderedFeatureset(geometry, options, this.transform);
             }
         }
 
@@ -2060,12 +2175,12 @@ export class Map extends Camera {
                 }
             }
             if (layersAreValid && !options.target) {
-                return this.style.queryRenderedFeatures(geometry, options as QueryRenderedFeaturesParams, this.transform);
+                return this.style.queryRenderedFeatures(geometry, options, this.transform);
             }
         }
 
         // Query for rendered features and featureset targets if both layers and featureset are provided
-        let features = [];
+        let features: Array<GeoJSONFeature | TargetFeature> = [];
         if (layersAreValid) {
             features = features.concat(this.style.queryRenderedFeatures(geometry, options as QueryRenderedFeaturesParams, this.transform));
         }
@@ -2126,7 +2241,31 @@ export class Map extends Camera {
             return [];
         }
 
-        return this.style.querySourceFeatures(sourceId, parameters);
+        return this.style!.querySourceFeatures(sourceId, parameters);
+    }
+
+    /**
+     * Returns the value of a raster source at a given coordinate.
+     * Currently, this API only supports raster array sources.
+     *
+     * @experimental
+     * @param {string} sourceId The ID of the raster source to query.
+     * @param {LngLatLike} lnglat The mercator coordinates at which to query the raster.
+     * @param {RasterQueryParameters} [parameters] (optional) Parameters of the query.
+     * @param {string} [parameters.layerName] (optional) The name of the layer to query raster array source. If not provided, all layers in the source will be queried.
+     * @param {string} [parameters.bands] (optional) The IDs of the band to query raster array source.
+     * @returns {Promise<RasterQueryResult | null>} Promise which resolves to the result of the raster array query, containing the value at the specified point. If not specified all bands of the raster array source layers will be queried.
+     *
+     * @example
+     * const value = await map.queryRasterValue('my-raster-source', {lng: -122.4194, lat: 37.7749}, {bands: ['1000']});
+     * console.log(value['Layer']) // {1000: [0.34]}
+     */
+    queryRasterValue(sourceId: string, lnglat: LngLatLike, parameters: RasterQueryParameters): Promise<RasterQueryResult | null> {
+        if (!this._isValidId(sourceId)) {
+            return Promise.resolve(null);
+        }
+
+        return this.style!.queryRasterValue(sourceId, lnglat, parameters);
     }
 
     /**
@@ -2148,9 +2287,7 @@ export class Map extends Camera {
 
     /**
      * Add an interaction — a named gesture handler of a given type.
-     * *This API is experimental and subject to change in future versions*.
      *
-     * @experimental
      * @param {string} id The ID of the interaction.
      * @param {Object} interaction The interaction object with the following properties.
      * @param {string} interaction.type The type of gesture to handle (e.g. 'click').
@@ -2196,9 +2333,7 @@ export class Map extends Camera {
 
     /**
      * Remove an interaction previously added with `addInteraction`.
-     * *This API is experimental and subject to change in future versions*.
      *
-     * @experimental
      * @param {string} id The id of the interaction to remove.
      * @returns {Map} Returns itself to allow for method chaining.
      *
@@ -2210,7 +2345,33 @@ export class Map extends Camera {
         return this;
     }
 
-    /** @section {Working with styles} */
+    /**
+     * Gets the state of `cooperativeGestures`.
+     *
+     * @returns {boolean} Returns the `cooperativeGestures` boolean.
+     * @example
+     * const cooperativeGesturesEnabled = map.getCooperativeGestures();
+     */
+    getCooperativeGestures(): boolean {
+        return this._cooperativeGestures;
+    }
+
+    /**
+     * Sets the state of `cooperativeGestures`.
+     *
+     * @param {boolean} enabled If `true`, scroll zoom will require pressing the ctrl or ⌘ key while scrolling to zoom map, and touch pan will require using two fingers while panning to move the map.
+     * Touch pitch will require three fingers to activate if enabled.
+     * @returns {Map} Returns itself to allow for method chaining.
+     *
+     * @example
+     * map.setCooperativeGestures(true);
+     */
+    setCooperativeGestures(enabled: boolean) {
+        this._cooperativeGestures = enabled;
+        return this;
+    }
+
+    /** @section Working with styles */
 
     /**
      * Updates the map's Mapbox style object with a new value.
@@ -2250,40 +2411,44 @@ export class Map extends Camera {
      * });
      */
     setStyle(style: StyleSpecification | string | null, options?: SetStyleOptions): this {
-        options = extend({}, {localIdeographFontFamily: this._localIdeographFontFamily, localFontFamily: this._localFontFamily}, options);
+        // The list precompile serves the current style's load only.
+        if (this.painter) this.painter.stopListPrecompiler('contextAlive');
+        options = {localIdeographFontFamily: this._localIdeographFontFamily, localFontFamily: this._localFontFamily, fontstackCompositing: this._fontstackCompositing, ...options};
 
         const diffNeeded =
             options.diff !== false &&
             options.localFontFamily === this._localFontFamily &&
             options.localIdeographFontFamily === this._localIdeographFontFamily &&
+            options.fontstackCompositing === this._fontstackCompositing &&
             !options.config; // Rebuild the style from scratch if config is set
 
         if (this.style && style && diffNeeded) {
             this.style._diffStyle(
                 style,
-                (e: Error | {
-                    error: string;
-                } | null, isUpdateNeeded) => {
+                (e: Error | {error: string} | string | null, isUpdateNeeded) => {
                     if (e) {
-                        // @ts-expect-error - TS2339 - Property 'message' does not exist on type 'Error | { error: string; }'. | TS2339 - Property 'error' does not exist on type 'Error | { error: string; }'.
-                        warnOnce(`Unable to perform style diff: ${String(e.message || e.error || e)}. Rebuilding the style from scratch.`);
+                        const message = typeof e === 'string' ? e :
+                            e instanceof Error ?
+                                e.message :
+                                e.error;
+
+                        warnOnce(`Unable to perform style diff: ${message}. Rebuilding the style from scratch.`);
                         this._updateStyle(style, options);
                     } else if (isUpdateNeeded) {
                         this._update(true);
                     }
                 },
-                () => {
-                    this._postStyleLoadEvent();
-                });
+                () => this._postStyleLoadEvent());
             return this;
         } else {
-            this._localIdeographFontFamily = options.localIdeographFontFamily;
-            this._localFontFamily = options.localFontFamily;
-            return this._updateStyle(style, options);
+            this._localIdeographFontFamily = options.localIdeographFontFamily!;
+            this._localFontFamily = options.localFontFamily!;
+            this._fontstackCompositing = options.fontstackCompositing!;
+            return this._updateStyle(style!, options);
         }
     }
 
-    _getUIString(key: string): string {
+    _getUIString(key: keyof typeof defaultLocale): string {
         const str = this._locale[key];
         if (str == null) {
             throw new Error(`Missing UI string '${key}'`);
@@ -2296,13 +2461,13 @@ export class Map extends Camera {
         if (this.style) {
             this.style.setEventedParent(null);
             this.style._remove();
-            this.style = (undefined as any); // we lazy-init it so it's never undefined when accessed
+            this.style = undefined; // we lazy-init it so it's never undefined when accessed
         }
 
         if (style) {
             // Move SetStyleOptions's `config` property to
             // StyleOptions's `initialConfig` for internal use
-            const styleOptions: StyleOptions = extend({}, options);
+            const styleOptions: StyleOptions = {...options};
             if (options && options.config) {
                 styleOptions.initialConfig = options.config;
                 delete styleOptions.config;
@@ -2333,17 +2498,18 @@ export class Map extends Camera {
      * to be used directly. This design ensures that user logic is not tied to style internals, allowing Mapbox
      * to roll out style updates seamlessly and consistently.
      *
-     * @returns {Object} The map's style JSON object.
+     * @returns {StyleSpecification | void} The map's style JSON object.
      *
      * @example
      * map.on('load', () => {
      *     const styleJson = map.getStyle();
      * });
      */
-    getStyle(): StyleSpecification | null | undefined {
+    getStyle(): StyleSpecification {
         if (this.style) {
-            return this.style.serialize();
+            return clone(this.style.serialize());
         }
+        return undefined!;
     }
 
     /**
@@ -2371,6 +2537,12 @@ export class Map extends Camera {
         // Disallow using fully qualified IDs in the public APIs
         if (isFQID(id)) {
             this.fire(new ErrorEvent(new Error(`IDs can't contain special symbols: "${id}".`)));
+            return false;
+        }
+
+        // Disallow reserved prototype property names
+        if (id === '__proto__' || id === 'constructor' || id === 'prototype') {
+            this.fire(new ErrorEvent(new Error(`IDs can't be "${id}".`)));
             return false;
         }
 
@@ -2412,14 +2584,14 @@ export class Map extends Camera {
         return this._isTargetValid(targets);
     }
 
-    /** @section {Sources} */
+    /** @section Sources */
 
     /**
      * Adds a source to the map's style.
      *
      * @param {string} id The ID of the source to add. Must not conflict with existing sources.
      * @param {Object} source The source object, conforming to the
-     * Mapbox Style Specification's [source definition](https://www.mapbox.com/mapbox-gl-style-spec/#sources) or
+     * Mapbox Style Specification's [source definition](https://docs.mapbox.com/style-spec/reference/sources/) or
      * {@link CanvasSourceOptions}.
      * @returns {Map} Returns itself to allow for method chaining.
      * @example
@@ -2446,13 +2618,13 @@ export class Map extends Camera {
      * @see Example: GeoJSON source: [Add live realtime data](https://docs.mapbox.com/mapbox-gl-js/example/live-geojson/)
      * @see Example: Raster DEM source: [Add hillshading](https://docs.mapbox.com/mapbox-gl-js/example/hillshade/)
      */
-    addSource(id: string, source: SourceSpecification): this {
+    addSource(id: string, source: SourceSpecification | CanvasSourceSpecification | CustomSourceInterface<unknown>): this {
         if (!this._isValidId(id)) {
             return this;
         }
 
         this._lazyInitEmptyStyle();
-        this.style.addSource(id, source);
+        this.style!.addSource(id, source);
         return this._update(true);
     }
 
@@ -2482,20 +2654,7 @@ export class Map extends Camera {
      * const tilesLoaded = map.areTilesLoaded();
      */
     areTilesLoaded(): boolean {
-        return this.style.areTilesLoaded();
-    }
-
-    /**
-     * Adds a [custom source type](#Custom Sources), making it available for use with
-     * {@link Map#addSource}.
-     * @private
-     * @param {string} name The name of the source type; source definition objects use this name in the `{type: ...}` field.
-     * @param {Function} SourceType A {@link Source} constructor.
-     * @param {Function} callback Called when the source type is ready or with an error argument if there is an error.
-     */
-    addSourceType(name: string, SourceType: SourceClass, callback: Callback<void>) {
-        this._lazyInitEmptyStyle();
-        this.style.addSourceType(name, SourceType, callback);
+        return this.style!.areTilesLoaded();
     }
 
     /**
@@ -2511,7 +2670,7 @@ export class Map extends Camera {
             return this;
         }
 
-        this.style.removeSource(id);
+        this.style!.removeSource(id);
         this._updateTerrain();
         return this._update(true);
     }
@@ -2538,15 +2697,14 @@ export class Map extends Camera {
      */
     getSource<T extends Source>(id: string): T | undefined {
         if (!this._isValidId(id)) {
-            return null;
+            return null!;
         }
 
-        return this.style.getOwnSource(id);
+        return this.style!.getOwnSource(id);
     }
 
-    /** @section {Images} */
+    /** @section Images */
 
-    // eslint-disable-next-line jsdoc/require-returns
     /**
      * Add an image to the style. This image can be displayed on the map like any other icon in the style's
      * [sprite](https://docs.mapbox.com/mapbox-gl-js/style-spec/sprite/) using the image's ID with
@@ -2593,52 +2751,32 @@ export class Map extends Camera {
      */
     addImage(
         id: string,
-        image: HTMLImageElement | ImageBitmap | ImageData | StyleImageInterface | {
-            width: number;
-            height: number;
-            data: Uint8Array | Uint8ClampedArray;
-        },
-        {
-            pixelRatio = 1,
-            sdf = false,
-            stretchX,
-            stretchY,
-            content,
-        }: Partial<StyleImageMetadata> = {}) {
+        image: HTMLImageElement | ImageBitmap | ImageData | StyleImageInterface | {width: number; height: number; data: Uint8Array | Uint8ClampedArray},
+        {pixelRatio = 1, sdf = false, stretchX, stretchY, content}: Partial<StyleImageMetadata> = {}
+    ) {
         this._lazyInitEmptyStyle();
-        const version = 0;
+
+        let data: RGBAImage;
+        let userImage: StyleImageInterface | undefined;
 
         if (image instanceof HTMLImageElement || (ImageBitmap && image instanceof ImageBitmap)) {
-            const {width, height, data} = browser.getImageData(image);
-            this.style.addImage(id, {data: new RGBAImage({width, height}, data), pixelRatio, stretchX, stretchY, content, sdf, version, usvg: false});
+            const {width, height, data: pixels} = browser.getImageData(image);
+            data = new RGBAImage({width, height}, pixels);
         } else if (image.width === undefined || image.height === undefined) {
             this.fire(new ErrorEvent(new Error(
                 'Invalid arguments to map.addImage(). The second argument must be an `HTMLImageElement`, `ImageData`, `ImageBitmap`, ' +
                 'or object with `width`, `height`, and `data` properties with the same format as `ImageData`')));
+            return;
         } else {
-            const {width, height} = image;
-            const userImage = (image as StyleImageInterface);
-            const data = userImage.data;
-
-            this.style.addImage(id, {
-                data: new RGBAImage({width, height}, new Uint8Array(data)),
-                pixelRatio,
-                stretchX,
-                stretchY,
-                content,
-                sdf,
-                usvg: false,
-                version,
-                userImage
-            });
-
-            if (userImage.onAdd) {
-                userImage.onAdd(this, id);
-            }
+            userImage = image as StyleImageInterface;
+            data = new RGBAImage({width: image.width, height: image.height}, new Uint8Array(userImage.data));
         }
+
+        this.style!.addImage(ImageId.from(id), {data, pixelRatio, stretchX, stretchY, content, sdf, usvg: false, version: 0, userImage});
+
+        if (userImage && userImage.onAdd) userImage.onAdd(this, id);
     }
 
-    // eslint-disable-next-line jsdoc/require-returns
     /**
      * Update an existing image in a style. This image can be displayed on the map like any other icon in the style's
      * [sprite](https://docs.mapbox.com/help/glossary/sprite/) using the image's ID with
@@ -2652,7 +2790,7 @@ export class Map extends Camera {
      * properties with the same format as `ImageData`.
      *
      * @example
-    * // Load an image from an external URL.
+     * // Load an image from an external URL.
      * map.loadImage('http://placekitten.com/50/50', (error, image) => {
      *     if (error) throw error;
      *     // If an image with the ID 'cat' already exists in the style's sprite,
@@ -2660,15 +2798,14 @@ export class Map extends Camera {
      *     if (map.hasImage('cat')) map.updateImage('cat', image);
      * });
      */
-    updateImage(id: string,
-        image: HTMLImageElement | ImageBitmap | ImageData | {
-            width: number;
-            height: number;
-            data: Uint8Array | Uint8ClampedArray;
-        } | StyleImageInterface) {
+    updateImage(
+        id: string,
+        image: HTMLImageElement | ImageBitmap | ImageData | {width: number; height: number; data: Uint8Array | Uint8ClampedArray} | StyleImageInterface
+    ) {
         this._lazyInitEmptyStyle();
 
-        const existingImage = this.style.getImage(id);
+        const imageId = ImageId.from(id);
+        const existingImage = this.style!.getImage(imageId);
         if (!existingImage) {
             this.fire(new ErrorEvent(new Error(
                 'The map has no image with that id. If you are adding a new image use `map.addImage(...)` instead.')));
@@ -2684,14 +2821,13 @@ export class Map extends Camera {
             return;
         }
 
-        const existingImageWidth = existingImage.usvg ? existingImage.icon.usvg_tree.width : existingImage.data.width;
-        const existingImageHeight = existingImage.usvg ? existingImage.icon.usvg_tree.height : existingImage.data.height;
+        const existingImageWidth = existingImage.usvg ? existingImage.icon!.usvg_tree!.width : existingImage.data!.width;
+        const existingImageHeight = existingImage.usvg ? existingImage.icon!.usvg_tree!.height : existingImage.data!.height;
 
         if (width !== existingImageWidth || height !== existingImageHeight) {
             this.fire(new ErrorEvent(new Error(
-                `The width and height of the updated image (${width}, ${height})
-                must be that same as the previous version of the image
-                (${existingImage.data.width}, ${existingImage.data.height})`)));
+                `The width and height of the updated image (${width}, ${height}) must be the same as the previous version ` +
+                `of the image (${existingImageWidth}, ${existingImageHeight})`)));
             return;
         }
 
@@ -2705,10 +2841,10 @@ export class Map extends Camera {
             existingImage.icon = undefined;
             performSymbolLayout = true;
         } else {
-            existingImage.data.replace(data, copy);
+            existingImage.data!.replace(data, copy);
         }
 
-        this.style.updateImage(id, existingImage, performSymbolLayout);
+        this.style!.updateImage(imageId, existingImage, performSymbolLayout);
     }
 
     /**
@@ -2732,7 +2868,7 @@ export class Map extends Camera {
 
         if (!this.style) return false;
 
-        return !!this.style.getImage(id);
+        return !!this.style.getImage(ImageId.from(id));
     }
 
     /**
@@ -2748,7 +2884,7 @@ export class Map extends Camera {
      * if (map.hasImage('cat')) map.removeImage('cat');
      */
     removeImage(id: string) {
-        this.style.removeImage(id);
+        this.style!.removeImage(ImageId.from(id));
     }
 
     /**
@@ -2769,31 +2905,30 @@ export class Map extends Camera {
      * @see [Example: Add an icon to the map](https://www.mapbox.com/mapbox-gl-js/example/add-image/)
      */
     loadImage(url: string, callback: Callback<ImageBitmap | HTMLImageElement | ImageData>) {
-        getImage(this._requestManager.transformRequest(url, ResourceType.Image), (err, img) => {
-            callback(err, img instanceof HTMLImageElement ? browser.getImageData(img) : img);
-        });
+        const load = async () => {
+            const request = await this._requestManager.transformRequest(url, ResourceType.Image);
+            const {data} = await getImage(request);
+            return data;
+        };
+        load().then((data) => callback(null, data)).catch(callback);
     }
 
     /**
-    * Returns an Array of strings containing the IDs of all images currently available in the map.
-    * This includes both images from the style's original [sprite](https://docs.mapbox.com/help/glossary/sprite/)
-    * and any images that have been added at runtime using {@link Map#addImage}.
-    *
-    * @returns {Array<string>} An Array of strings containing the names of all sprites/images currently available in the map.
-    *
-    * @example
-    * const allImages = map.listImages();
-    */
-    listImages(): Array<string> {
-        return this.style.listImages();
-    }
-
-    /**
-     * @section {Models}
-     * @private
+     * Returns an Array of strings containing the IDs of all images currently available in the map.
+     * This includes both images from the style's original [sprite](https://docs.mapbox.com/help/glossary/sprite/)
+     * and any images that have been added at runtime using {@link Map#addImage}.
+     *
+     * @returns {Array<string>} An Array of strings containing the names of all sprites/images currently available in the map.
+     *
+     * @example
+     * const allImages = map.listImages();
      */
+    listImages(): Array<string> {
+        return this.style!.listImages().map((image) => image.name);
+    }
 
-    // eslint-disable-next-line jsdoc/require-returns
+    /** @section Models */
+
     /**
      * Add a model to the style. This model can be displayed on the map like any other model in the style
      * using the model ID in conjunction with a 2D vector layer. This API can also be used for updating
@@ -2815,12 +2950,10 @@ export class Map extends Camera {
      *         "model-id": "tree"
      *     }
      *});
-     *
-     * @private
      */
     addModel(id: string, url: string) {
         this._lazyInitEmptyStyle();
-        this.style.addModel(id, url);
+        this.style!.addModel(id, url);
     }
 
     /**
@@ -2834,15 +2967,13 @@ export class Map extends Camera {
      * // Check if a model with the ID 'tree' exists in
      * // the style.
      * const treeModelExists = map.hasModel('tree');
-     *
-     * @private
      */
     hasModel(id: string): boolean {
         if (!id) {
             this.fire(new ErrorEvent(new Error('Missing required model id')));
             return false;
         }
-        return this.style.hasModel(id);
+        return this.style!.hasModel(id);
     }
 
     /**
@@ -2855,29 +2986,25 @@ export class Map extends Camera {
      * // If an model with the ID 'tree' exists in
      * // the style, remove it.
      * if (map.hasModel('tree')) map.removeModel('tree');
-     *
-     * @private
      */
     removeModel(id: string) {
-        this.style.removeModel(id);
+        this.style!.removeModel(id);
     }
 
     /**
-    * Returns an Array of strings containing the IDs of all models currently available in the map.
-    * This includes both models from the style and any models that have been added at runtime using {@link Map#addModel}.
-    *
-    * @returns {Array<string>} An Array of strings containing the names of all model IDs currently available in the map.
-    *
-    * @example
-    * const allModels = map.listModels();
-    *
-    * @private
-    */
+     * Returns an Array of strings containing the IDs of all models currently available in the map.
+     * This includes both models from the style and any models that have been added at runtime using {@link Map#addModel}.
+     *
+     * @returns {Array<string>} An Array of strings containing the names of all model IDs currently available in the map.
+     *
+     * @example
+     * const allModels = map.listModels();
+     */
     listModels(): Array<string> {
-        return this.style.listModels();
+        return this.style!.listModels();
     }
 
-    /** @section {Layers} */
+    /** @section Layers */
 
     /**
      * Adds a [Mapbox style layer](https://docs.mapbox.com/mapbox-gl-js/style-spec/#layers)
@@ -3028,7 +3155,7 @@ export class Map extends Camera {
         }
 
         this._lazyInitEmptyStyle();
-        this.style.addLayer(layer, beforeId);
+        this.style!.addLayer(layer, beforeId);
         return this._update(true);
     }
 
@@ -3063,8 +3190,8 @@ export class Map extends Camera {
      * map.setSlot("heatmap", "top");
      */
     setSlot(layerId: string, slot?: string | null): this {
-        this.style.setSlot(layerId, slot);
-        this.style.mergeLayers();
+        this.style!.setSlot(layerId, slot);
+        this.style!.mergeLayers();
         return this._update(true);
     }
 
@@ -3102,7 +3229,14 @@ export class Map extends Camera {
      * }, 'basemap');
      */
     addImport(importSpecification: ImportSpecification, beforeId?: string | null): this {
-        this.style.addImport(importSpecification, beforeId);
+        if (!this._isValidId(importSpecification.id)) {
+            return this;
+        }
+
+        this.style!.addImport(importSpecification, beforeId)
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+            .catch((e) => this.fire(new ErrorEvent(new Error('Failed to add import', e))));
+
         return this;
     }
 
@@ -3141,7 +3275,7 @@ export class Map extends Camera {
             return this.addImport(importSpecification);
         }
 
-        this.style.updateImport(importId, importSpecification);
+        this.style!.updateImport(importId, importSpecification);
         return this._update(true);
     }
 
@@ -3156,7 +3290,12 @@ export class Map extends Camera {
      * map.removeImport('basemap');
      */
     removeImport(importId: string): this {
-        this.style.removeImport(importId);
+        const maskUser = this.style!._getRasterMaskUser(importId, 'import');
+        if (maskUser) {
+            this.fire(new ErrorEvent(new Error(`Import "${importId}" cannot be removed while layer "${maskUser}" uses it in "raster-mask-import".`)));
+            return this;
+        }
+        this.style!.removeImport(importId);
         return this;
     }
 
@@ -3186,7 +3325,7 @@ export class Map extends Camera {
      * map.moveImport('streets-v12', 'basemap');
      */
     moveImport(importId: string, beforeId: string): this {
-        this.style.moveImport(importId, beforeId);
+        this.style!.moveImport(importId, beforeId);
         return this._update(true);
     }
 
@@ -3218,7 +3357,7 @@ export class Map extends Camera {
             return this;
         }
 
-        this.style.moveLayer(id, beforeId);
+        this.style!.moveLayer(id, beforeId);
         return this._update(true);
     }
 
@@ -3240,7 +3379,13 @@ export class Map extends Camera {
             return this;
         }
 
-        this.style.removeLayer(id);
+        const maskUser = this.style!._getRasterMaskUser(id, 'layer');
+        if (maskUser) {
+            this.fire(new ErrorEvent(new Error(`Layer "${id}" cannot be removed while layer "${maskUser}" uses it in "raster-mask".`)));
+            return this;
+        }
+
+        this.style!.removeLayer(id);
         return this._update(true);
     }
 
@@ -3259,13 +3404,13 @@ export class Map extends Camera {
      */
     getLayer<T extends LayerSpecification | CustomLayerInterface>(id: string): T | undefined {
         if (!this._isValidId(id)) {
-            return null;
+            return null!;
         }
 
-        const layer = this.style.getOwnLayer(id);
+        const layer = this.style!.getOwnLayer(id);
         if (!layer) return;
 
-        if (layer.type === 'custom') return (layer as CustomStyleLayer).implementation as T;
+        if (layer.type === 'custom') return layer.implementation as T;
 
         return layer.serialize() as T;
     }
@@ -3279,7 +3424,7 @@ export class Map extends Camera {
      * const slots = map.getSlots();
      */
     getSlots(): Array<string> {
-        return this.style.getSlots();
+        return this.style!.getSlots();
     }
 
     /**
@@ -3306,7 +3451,7 @@ export class Map extends Camera {
             return this;
         }
 
-        this.style.setLayerZoomRange(layerId, minzoom, maxzoom);
+        this.style!.setLayerZoomRange(layerId, minzoom, maxzoom);
         return this._update(true);
     }
 
@@ -3352,7 +3497,7 @@ export class Map extends Camera {
             return this;
         }
 
-        this.style.setFilter(layerId, filter, options);
+        this.style!.setFilter(layerId, filter, options);
         return this._update(true);
     }
 
@@ -3369,7 +3514,7 @@ export class Map extends Camera {
             return null;
         }
 
-        return this.style.getFilter(layerId);
+        return this.style!.getFilter(layerId);
     }
 
     /**
@@ -3398,7 +3543,7 @@ export class Map extends Camera {
             return this;
         }
 
-        this.style.setPaintProperty(layerId, name, value, options);
+        this.style!.setPaintProperty(layerId, name, value, options);
         return this._update(true);
     }
 
@@ -3413,10 +3558,10 @@ export class Map extends Camera {
      */
     getPaintProperty<T extends keyof PaintSpecification>(layerId: string, name: T): PaintSpecification[T] | undefined {
         if (!this._isValidId(layerId)) {
-            return null;
+            return null!;
         }
 
-        return this.style.getPaintProperty(layerId, name);
+        return this.style!.getPaintProperty(layerId, name);
     }
 
     /**
@@ -3442,7 +3587,7 @@ export class Map extends Camera {
             return this;
         }
 
-        this.style.setLayoutProperty(layerId, name, value, options);
+        this.style!.setLayoutProperty(layerId, name, value, options);
         return this._update(true);
     }
 
@@ -3457,26 +3602,96 @@ export class Map extends Camera {
      */
     getLayoutProperty<T extends keyof LayoutSpecification>(layerId: string, name: T): LayoutSpecification[T] | undefined {
         if (!this._isValidId(layerId)) {
+            return null!;
+        }
+
+        return this.style!.getLayoutProperty(layerId, name);
+    }
+
+    /**
+     * Returns the value of a layout, paint, or root-level property in the specified style layer.
+     *
+     * @param {string} layerId The ID of the layer to get the property from.
+     * @param {string} name The name of the property to get. Can be a paint or layout property, or a root-level layer property (`minzoom`, `maxzoom`, `filter`, `slot`, `source`, `source-layer`).
+     * @returns {*} The value of the specified property.
+     * @example
+     * const minzoom = map.getLayerProperty('my-layer', 'minzoom');
+     */
+    getLayerProperty<K extends keyof LayerProperty>(layerId: string, name: K): LayerProperty[K] | null | undefined {
+        if (!this._isValidId(layerId)) {
             return null;
         }
 
-        return this.style.getLayoutProperty(layerId, name);
+        return this.style!.getLayerProperty(layerId, name);
     }
 
-    /** @section {Style properties} */
+    /**
+     * Sets the value of a layout or paint property in the specified style layer.
+     *
+     * @param {string} layerId The ID of the layer to set the layout or paint property in.
+     * @param {string} name The name of the layout or paint property to set.
+     * @param {*} value The value of the layout or paint property. Must be of a type appropriate for the property, as defined in the [Mapbox Style Specification](https://www.mapbox.com/mapbox-gl-style-spec/).
+     * @param {Object} [options] Options object.
+     * @param {boolean} [options.validate=true] Whether to check if `value` conforms to the Mapbox GL Style Specification. Disabling validation is a performance optimization that should only be used if you have previously validated the values you will be passing to this function.
+     * @returns {Map} Returns itself to allow for method chaining.
+     * @example
+     * map.setLayerProperty('my-layer', 'visibility', 'none');
+     */
+    setLayerProperty<K extends keyof LayerProperty>(
+        layerId: string,
+        name: K,
+        value: LayerProperty[K],
+        options: StyleSetterOptions = {},
+    ): this {
+        if (!this._isValidId(layerId)) {
+            return this;
+        }
+
+        if (name === 'appearances') {
+            this._postAddingAppearancesToStyleEvent();
+        }
+
+        this.style!.setLayerProperty(layerId, name, value, options);
+        return this._update(true);
+    }
+
+    /** @section Style properties */
+
+    /**
+     * Returns the glyphs URL of the current style.
+     *
+     * @returns {string} Returns a glyph URL template.
+     * @example
+     * map.getGlyphsUrl();
+     */
+    getGlyphsUrl(): string | undefined {
+        return this.style!.getGlyphsUrl();
+    }
+
+    /**
+     * Sets a URL template for loading signed-distance-field glyph sets in PBF format. The URL must include `{fontstack}` and `{range}` tokens.
+     *
+     * @param {string} url A URL template for loading SDF glyph sets in PBF format.
+     * @returns {Map} Returns itself to allow for method chaining.
+     * @example
+     * map.setGlyphsUrl('mapbox://fonts/mapbox/{fontstack}/{range}.pbf');
+     */
+    setGlyphsUrl(url: string): this {
+        this.style!.setGlyphsUrl(url);
+        return this._update(true);
+    }
 
     /**
      * Returns the imported style schema.
      *
      * @param {string} importId The name of the imported style (e.g. `basemap`).
-     * @returns {*} Returns the imported style schema.
-     * @private
+     * @returns {SchemaSpecification} Returns the imported style schema, if exists.
      *
      * @example
      * map.getSchema('basemap');
      */
     getSchema(importId: string): SchemaSpecification | null | undefined {
-        return this.style.getSchema(importId);
+        return this.style!.getSchema(importId);
     }
 
     /**
@@ -3485,13 +3700,12 @@ export class Map extends Camera {
      * @param {string} importId The name of the imported style (e.g. `basemap`).
      * @param {SchemaSpecification} schema The imported style schema.
      * @returns {Map} Returns itself to allow for method chaining.
-     * @private
      *
      * @example
      * map.setSchema('basemap', {lightPreset: {type: 'string', default: 'night', values: ['day', 'night']}});
      */
     setSchema(importId: string, schema: SchemaSpecification): this {
-        this.style.setSchema(importId, schema);
+        this.style!.setSchema(importId, schema);
         return this._update(true);
     }
 
@@ -3504,7 +3718,7 @@ export class Map extends Camera {
      * map.getConfig('basemap');
      */
     getConfig(importId: string): ConfigSpecification | null | undefined {
-        return this.style.getConfig(importId);
+        return this.style!.getConfig(importId);
     }
 
     /**
@@ -3517,7 +3731,7 @@ export class Map extends Camera {
      * map.setConfig('basemap', {lightPreset: 'night', showPointOfInterestLabels: false});
      */
     setConfig(importId: string, config: ConfigSpecification): this {
-        this.style.setConfig(importId, config);
+        this.style!.setConfig(importId, config);
         return this._update(true);
     }
 
@@ -3530,8 +3744,9 @@ export class Map extends Camera {
      * @example
      * map.getConfigProperty('basemap', 'showLabels');
      */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     getConfigProperty(importId: string, configName: string): any {
-        return this.style.getConfigProperty(importId, configName);
+        return this.style!.getConfigProperty(importId, configName);
     }
 
     /**
@@ -3544,8 +3759,9 @@ export class Map extends Camera {
      * @example
      * map.setConfigProperty('basemap', 'showLabels', false);
      */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     setConfigProperty(importId: string, configName: string, value: any): this {
-        this.style.setConfigProperty(importId, configName, value);
+        this.style!.setConfigProperty(importId, configName, value);
         return this._update(true);
     }
 
@@ -3560,7 +3776,7 @@ export class Map extends Camera {
      * const featuresetDescriptors = map.getFeaturesetDescriptors('basemap');
      */
     getFeaturesetDescriptors(importId?: string): Array<FeaturesetDescriptor> {
-        return this.style.getFeaturesetDescriptors(importId);
+        return this.style!.getFeaturesetDescriptors(importId);
     }
 
     /**
@@ -3587,15 +3803,15 @@ export class Map extends Camera {
      */
     setLights(lights?: Array<LightsSpecification> | null): this {
         this._lazyInitEmptyStyle();
-        if (lights && lights.length === 1 && lights[0].type === "flat") {
-            const flatLight: FlatLightSpecification = lights[0];
+        if (lights && lights.length === 1 && lights[0]!.type === "flat") {
+            const flatLight: FlatLightSpecification = lights[0]!;
             if (!flatLight.properties) {
-                this.style.setFlatLight({}, "flat");
+                this.style!.setFlatLight({}, "flat");
             } else {
-                this.style.setFlatLight(flatLight.properties, flatLight.id, {});
+                this.style!.setFlatLight(flatLight.properties, flatLight.id, {});
             }
         } else {
-            this.style.setLights(lights);
+            this.style!.setLights(lights);
             if (this.painter.terrain) {
                 this.painter.terrain.invalidateRenderCache = true;
             }
@@ -3611,12 +3827,12 @@ export class Map extends Camera {
      * const lights = map.getLights();
      */
     getLights(): Array<LightsSpecification> | null | undefined {
-        const lights = this.style.getLights() || [];
+        const lights = this.style!.getLights() || [];
         if (lights.length === 0) {
             lights.push({
-                "id": this.style.light.id,
+                "id": this.style!.light.id,
                 "type": "flat",
-                "properties": this.style.getFlatLight()
+                "properties": this.style!.getFlatLight()
             });
         }
         return lights;
@@ -3638,7 +3854,7 @@ export class Map extends Camera {
      *     "intensity": 0.5
      * });
      */
-    // eslint-disable-next-line no-unused-vars
+
     setLight(light: LightSpecification, options: StyleSetterOptions = {}): this {
         console.log("The `map.setLight` function is deprecated, prefer using `map.setLights` with `flat` light type instead.");
         return this.setLights([{
@@ -3657,10 +3873,9 @@ export class Map extends Camera {
      */
     getLight(): LightSpecification {
         console.log("The `map.getLight` function is deprecated, prefer using `map.getLights` instead.");
-        return this.style.getFlatLight();
+        return this.style!.getFlatLight();
     }
 
-    // eslint-disable-next-line jsdoc/require-returns
     /**
      * Sets the terrain property of the style.
      *
@@ -3680,12 +3895,12 @@ export class Map extends Camera {
      * // update the exaggeration for the existing terrain
      * map.setTerrain({'exaggeration': 2});
      */
-    setTerrain(terrain?: TerrainSpecification | null): this {
+    setTerrain(terrain?: TerrainSpecification | TerrainSpecificationUpdate | null): this {
         this._lazyInitEmptyStyle();
         if (!terrain && this.transform.projection.requiresDraping) {
-            this.style.setTerrainForDraping();
+            this.style!.setTerrainForDraping();
         } else {
-            this.style.setTerrain(terrain);
+            this.style!.setTerrain(terrain);
         }
         this._averageElevationLastSampledAt = -Infinity;
         return this._update(true);
@@ -3721,7 +3936,7 @@ export class Map extends Camera {
      */
     setFog(fog?: FogSpecification | null): this {
         this._lazyInitEmptyStyle();
-        this.style.setFog(fog);
+        this.style!.setFog(fog!);
         return this._update(true);
     }
 
@@ -3737,6 +3952,60 @@ export class Map extends Camera {
     }
 
     /**
+     * Sets the transition of the style. Changes to paint properties, light, fog and terrain
+     * use this transition, unless the property has its own `*-transition` value.
+     * A new style replaces the transition.
+     *
+     * @param {TransitionSpecification} transition The transition properties to set. Must conform to the [Transition Style Specification](https://docs.mapbox.com/mapbox-gl-js/style-spec/transition/).
+     * A property that is not provided keeps its value.
+     * @returns {Map} Returns itself to allow for method chaining.
+     * @example
+     * map.setTransition({duration: 1000, delay: 0});
+     */
+    setTransition(transition: TransitionSpecification): this {
+        this._lazyInitEmptyStyle();
+        this.style!.setTransition(transition);
+        return this._update(true);
+    }
+
+    /**
+     * Returns the transition of the style. If the style does not specify a duration or a delay,
+     * the result contains the default value: a duration of 300 milliseconds and a delay of 0 milliseconds.
+     *
+     * @returns {TransitionSpecification | null} The transition properties of the style, or `null` if the map has no style.
+     * @example
+     * const {duration, delay} = map.getTransition();
+     */
+    getTransition(): TransitionSpecification | null {
+        return this.style ? {...this.style.transition} : null;
+    }
+
+    /**
+     * Sets the duration of the fade-in/fade-out animation of labels when symbol placement changes.
+     * This is the runtime equivalent of the `fadeDuration` map option.
+     *
+     * @param {number} duration The duration of the animation, in milliseconds. A value of 0 disables the animation.
+     * @returns {Map} Returns itself to allow for method chaining.
+     * @example
+     * map.setFadeDuration(0);
+     */
+    setFadeDuration(duration: number): this {
+        this._fadeDuration = duration;
+        return this._update(true);
+    }
+
+    /**
+     * Returns the duration of the fade-in/fade-out animation of labels when symbol placement changes, in milliseconds.
+     *
+     * @returns {number} The duration of the animation.
+     * @example
+     * const fadeDuration = map.getFadeDuration();
+     */
+    getFadeDuration(): number {
+        return this._fadeDuration;
+    }
+
+    /**
      * Sets the snow property of the style.
      * *This API is experimental, not production ready and subject to change in future versions*.
      *
@@ -3749,10 +4018,10 @@ export class Map extends Camera {
      *       density: 1,
      *       intensity: 0.3
      *   });
-     * */
+     */
     setSnow(snow?: SnowSpecification | null): this {
         this._lazyInitEmptyStyle();
-        this.style.setSnow(snow);
+        this.style!.setSnow(snow!);
         return this._update(true);
     }
 
@@ -3783,10 +4052,10 @@ export class Map extends Camera {
      *       intensity: 0.3,
      *       "distortion-strength": 0.3
      *   });
-     * */
+     */
     setRain(rain?: RainSpecification | null): this {
         this._lazyInitEmptyStyle();
-        this.style.setRain(rain);
+        this.style!.setRain(rain!);
         return this._update(true);
     }
 
@@ -3817,7 +4086,7 @@ export class Map extends Camera {
      */
     setColorTheme(colorTheme?: ColorThemeSpecification): this {
         this._lazyInitEmptyStyle();
-        this.style.setColorTheme(colorTheme);
+        this.style!.setColorTheme(colorTheme);
         return this._update(true);
     }
 
@@ -3836,7 +4105,7 @@ export class Map extends Camera {
      */
     setImportColorTheme(importId: string, colorTheme?: ColorThemeSpecification): this {
         this._lazyInitEmptyStyle();
-        this.style.setImportColorTheme(importId, colorTheme);
+        this.style!.setImportColorTheme(importId, colorTheme);
         return this._update(true);
     }
 
@@ -3851,8 +4120,39 @@ export class Map extends Camera {
      * });
      */
     setCamera(camera: CameraSpecification): this {
-        this.style.setCamera(camera);
+        this.style!.setCamera(camera);
         return this._triggerCameraUpdate(camera);
+    }
+
+    /**
+     * Returns the map's near clip offset. Relevant for orthographic projection only.
+     *
+     * @memberof Map#
+     * @returns {number} The map's current near clip offset.
+     * @experimental
+     *
+     * @example
+     * map.getNearClipOffset();
+     */
+    getNearClipOffset(): number { return this.transform.nearClipOffset; }
+
+    /**
+     * Sets the map's camera near clip offset value. Relevant for orthographic projection only.
+     *
+     * @memberof Map#
+     * @param {number} offset The near clip offset to set.
+     * @returns {Map} Returns itself to allow for method chaining.
+     * @experimental
+     *
+     * @example
+     * map.setNearClipOffset(30)
+     */
+    setNearClipOffset(offset: number): this {
+        const needsUpdate = this.transform.nearClipOffset !== offset;
+
+        this.transform.nearClipOffset = offset;
+
+        return this._update(needsUpdate);
     }
 
     _triggerCameraUpdate(camera: CameraSpecification): this {
@@ -3867,7 +4167,7 @@ export class Map extends Camera {
      * const camera = map.getCamera();
      */
     getCamera(): CameraSpecification {
-        return this.style.camera;
+        return this.style!.camera;
     }
 
     /**
@@ -3887,7 +4187,7 @@ export class Map extends Camera {
         return this.style.fog.getOpacityAtLatLng(LngLat.convert(lnglat), this.transform);
     }
 
-    /** @section {Feature state} */
+    /** @section Feature state */
 
     /**
      * Sets the `state` of a feature.
@@ -3932,7 +4232,7 @@ export class Map extends Camera {
             return this;
         }
 
-        this.style.setFeatureState(feature, state);
+        this.style!.setFeatureState(feature, state);
         return this._update();
     }
 
@@ -3987,7 +4287,7 @@ export class Map extends Camera {
             return this;
         }
 
-        this.style.removeFeatureState(feature, key);
+        this.style!.removeFeatureState(feature, key);
         return this._update();
     }
 
@@ -4024,7 +4324,44 @@ export class Map extends Camera {
             return null;
         }
 
-        return this.style.getFeatureState(feature);
+        return this.style!.getFeatureState(feature);
+    }
+
+    /**
+     * Resets all feature state within a featureset or a style layer, setting every feature back
+     * to its default (stateless) behavior. This is the bulk equivalent of calling
+     * {@link Map#removeFeatureState} with only a source selector.
+     *
+     * @param {TargetDescriptor} target The featureset or layer whose feature states should be reset.
+     * Pass `{featuresetId, importId?}` to target a named featureset (optionally inside a style
+     * import), or `{layerId}` to target a specific root-style layer.
+     * @returns {Map} The map object.
+     * @example
+     * // Reset all feature state on the 'poi' featureset inside the 'basemap' import
+     * map.resetFeatureStates({featuresetId: 'poi', importId: 'basemap'});
+     */
+    resetFeatureStates(target: TargetDescriptor): this {
+        this.style!.resetFeatureStates(target);
+        return this._update();
+    }
+
+    /**
+     * *This API is experimental and subject to change in future versions*.
+     *
+     * @experimental
+     * @param {string} floorId The id of the floor to select.
+     * @example
+     * map._selectIndoorFloor('floor-1');
+     */
+    _selectIndoorFloor(floorId: string) {
+        if (this.style!.indoorManager) this.style!.indoorManager.selectFloor(floorId);
+    }
+
+    getIndoorTileOptions(source: string, scope: string): IndoorTileOptions | null {
+        if (!this.style || !this.style.isIndoorEnabled() || !this.style.indoorManager) {
+            return null;
+        }
+        return this.style.indoorManager.getIndoorTileOptions(source, scope);
     }
 
     _updateContainerDimensions() {
@@ -4033,14 +4370,16 @@ export class Map extends Camera {
         const width = this._container.getBoundingClientRect().width || 400;
         const height = this._container.getBoundingClientRect().height || 300;
 
-        let transformValues;
-        let transformScaleWidth;
-        let transformScaleHeight;
+        let transformValues: string[] | undefined;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let transformScaleWidth: any;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let transformScaleHeight: any;
         let el: Element | null | undefined = this._container;
         while (el && (!transformScaleWidth || !transformScaleHeight)) {
             const transformMatrix = window.getComputedStyle(el).transform;
             if (transformMatrix && transformMatrix !== 'none') {
-                transformValues = transformMatrix.match(/matrix.*\((.+)\)/)[1].split(', ');
+                transformValues = transformMatrix.match(CSS_MATRIX_RE)![1]!.split(', ');
                 if (transformValues[0] && transformValues[0] !== '0' && transformValues[0] !== '1') transformScaleWidth = transformValues[0];
                 if (transformValues[3] && transformValues[3] !== '0' && transformValues[3] !== '1') transformScaleHeight = transformValues[3];
             }
@@ -4086,8 +4425,8 @@ export class Map extends Camera {
         this._resizeCanvas(this._containerWidth, this._containerHeight);
 
         const controlContainer = this._controlContainer = DOM.create('div', 'mapboxgl-control-container', container);
-        const positions = this._controlPositions = {};
-        ['top-left', 'top', 'top-right', 'right', 'bottom-right', 'bottom', 'bottom-left', 'left'].forEach((positionName) => {
+        const positions: {[p in ControlPosition]?: HTMLElement} = this._controlPositions = {};
+        (['top-left', 'top', 'top-right', 'right', 'bottom-right', 'bottom', 'bottom-left', 'left'] as ControlPosition[]).forEach((positionName) => {
             positions[positionName] = DOM.create('div', `mapboxgl-ctrl-${positionName}`, controlContainer);
         });
 
@@ -4129,11 +4468,9 @@ export class Map extends Camera {
     }
 
     _setupPainter() {
-        const attributes = extend({}, supported.webGLContextAttributes, {
-            failIfMajorPerformanceCaveat: this._failIfMajorPerformanceCaveat,
+        const attributes = {...webGLContextAttributes, failIfMajorPerformanceCaveat: this._failIfMajorPerformanceCaveat,
             preserveDrawingBuffer: this._preserveDrawingBuffer,
-            antialias: this._antialias || false
-        });
+            antialias: this._antialias || false};
 
         const gl = this._canvas.getContext('webgl2', attributes);
 
@@ -4144,36 +4481,70 @@ export class Map extends Camera {
 
         storeAuthState(gl, true);
 
-        this.painter = new Painter(gl, this._contextCreateOptions, this.transform, this._scaleFactor, this._tp);
+        this.painter = new Painter(gl, this._contextCreateOptions, this.transform, this._worldview, this._emissiveColorPrecision);
+        this.painter._programRecordingDuringLoad = this._programRecordingDuringLoad;
         this.on('data', (event) => {
             if (event.dataType === 'source') {
-                this.painter.setTileLoadedFlag(true);
+                const elevationSource = this.transform.elevation ? this.transform.elevation._source() : null;
+                // Force a new label placement when a DEM source was updated,
+                // to ensure that labels are placed according to the updated terrain.
+                if (elevationSource && event.sourceCacheId === elevationSource.id && this.style) {
+                    this.style._setLabelPlacementStale();
+                }
+                // Force a full label re-placement when a fill-extrusion (building)
+                // tile loads.  Symbol z-offsets are computed from building heights
+                // during placement, so if a building tile arrives after the initial
+                // placement pass (a common race when the symbol source is GeoJSON
+                // but buildings come from a separate vector tile source) the
+                // collision boxes and elevated symbol positions will be wrong.
+                // Re-running placement after the building data arrives ensures
+                // symbols appear at the correct elevation.
+                if (this.style && event.sourceCacheId &&
+                        this.style._buildingIndex.hasLayerForSourceCache(event.sourceCacheId)) {
+                    this.style._requestFullLabelPlacement();
+                }
             }
         });
-
-        webpSupported.testSupport(gl);
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     _contextLost(event: any) {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
         event.preventDefault();
         if (this._frame) {
             this._frame.cancel();
             this._frame = null;
         }
+        if (this.style) {
+            this.style.handleContextLost();
+        }
+        this.painter.stopListPrecompiler('contextLost');
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         this.fire(new Event('webglcontextlost', {originalEvent: event}));
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     _contextRestored(event: any) {
+        const performanceStatistics = this.painter.context.performanceStatistics;
         this._setupPainter();
+        this.painter.context.performanceStatistics = performanceStatistics;
         this.painter.resize(Math.ceil(this._containerWidth), Math.ceil(this._containerHeight));
         this._updateTerrain();
-        this.style.reloadModels();
-        this.style.clearSources();
+        if (this.style) {
+            this.style.clearLayers();
+            this.style.imageManager.destroyAtlasTextures();
+            this.style.imageManager.imageAtlasCache.clear();
+            this.style.reloadModels();
+            this.style.clearSources();
+        }
         this._update();
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         this.fire(new Event('webglcontextrestored', {originalEvent: event}));
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     _onMapScroll(event: any): boolean | null | undefined {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
         if (event.target !== this._container) return;
 
         // Revert any scroll which would move the canvas outside of the view
@@ -4182,7 +4553,7 @@ export class Map extends Camera {
         return false;
     }
 
-    /** @section {Lifecycle} */
+    /** @section Lifecycle */
 
     /**
      * Returns a Boolean indicating whether the map is in idle state:
@@ -4292,17 +4663,12 @@ export class Map extends Camera {
     _render(paintStartTimeStamp: number) {
         const m = PerformanceUtils.beginMeasure('render');
         this.fire(new Event('renderstart'));
+        const performanceStatistics = this.painter.context.performanceStatistics;
+        if (performanceStatistics) performanceStatistics.beginFrame();
 
         ++this._frameId;
 
-        let gpuTimer;
-        const extTimerQuery = this.painter.context.extTimerQuery;
         const frameStartTime = browser.now();
-        const gl = this.painter.context.gl;
-        if (this.listens('gpu-timing-frame')) {
-            gpuTimer = gl.createQuery();
-            gl.beginQuery(extTimerQuery.TIME_ELAPSED_EXT, gpuTimer);
-        }
 
         // A custom layer may have used the context asynchronously. Mark the state as dirty.
         this.painter.context.setDirty();
@@ -4336,7 +4702,10 @@ export class Map extends Camera {
                 now,
                 fadeDuration,
                 pitch,
-                transition: this.style.transition
+                // Snap transitions before `load` so initial light transitions don't spin repaints;
+                // after `load`, user-triggered transitions must animate normally.
+                transition: this._loaded ? this.style.transition : {duration: 0, delay: 0},
+                worldview: this._worldview
             });
 
             this.style.update(parameters);
@@ -4357,22 +4726,29 @@ export class Map extends Camera {
             this._updateTerrain(); // Terrain DEM source updates here and skips update in Style#updateSources.
             averageElevationChanged = this._updateAverageElevation(frameStartTime);
             this.style.updateSources(this.transform);
+            this.style.updateImageProviders();
             // Update positions of markers and popups on enabling/disabling terrain
-            this._forceMarkerAndPopupUpdate();
+            if (!this.isMoving()) {
+                this._forceMarkerAndPopupUpdate();
+            }
         } else {
             averageElevationChanged = this._updateAverageElevation(frameStartTime);
         }
 
-        const updatePlacementResult = this.style && this.style._updatePlacement(this.painter, this.painter.transform, this.showCollisionBoxes, fadeDuration, this._crossSourceCollisions, this.painter.replacementSource, this._scaleFactorChanged);
-        if (this._scaleFactorChanged) {
-            this._scaleFactorChanged = false;
-        }
-        if (updatePlacementResult) {
-            this._placementDirty = updatePlacementResult.needsRerender;
+        if (this.style) {
+            const placementDirtyUnconditionally = this._staticMode && !this.style.loaded();
+            // Run no placement at all while any
+            // source has incomplete tiles, so the first pass sees the full tile set
+            // and cannot be biased by tile arrival order.
+            this._placementDirty = placementDirtyUnconditionally || this.style._updatePlacement(this.painter.transform, this.showCollisionBoxes, fadeDuration, this._crossSourceCollisions, this.painter.replacementSource, this._placementAlgorithm);
         }
 
-        // Actually draw
-        if (this.style) {
+        // Actually draw - unless we're waiting on draping to load
+        if (this.style && !(this.transform.projection.requiresDraping && !Lite.loaded)) {
+            const recording = this._programRecordingDuringLoad;
+            const renderStart = recording ? browser.now() : NaN;
+            const programsAsked = recording ? recording.firstUse.size : NaN;
+
             this.painter.render(this.style, {
                 showTileBoundaries: this.showTileBoundaries,
                 showParseStatus: this.showParseStatus,
@@ -4390,17 +4766,39 @@ export class Map extends Camera {
                 fadeDuration,
                 isInitialLoad: this._isInitialLoad,
                 showPadding: this.showPadding,
-                gpuTiming: !!this.listens('gpu-timing-layer'),
-                gpuTimingDeferredRender: !!this.listens('gpu-timing-deferred-render'),
-                speedIndexTiming: this.speedIndexTiming,
+                showTimestamps: this.showTimestamps,
+                showLightDebug: this.showLightDebug,
+                showModelBounds: this.showModelBounds,
+                paintStartTimeStamp,
             });
+
+            if (recording && recording.firstFrameEnd === null) {
+                recording.firstFrameEnd = browser.now() - recording.start;
+            } else if (recording && recording.newProgramFrameStart === null && recording.firstUse.size > programsAsked) {
+                // firstUse grows only when a program is asked for the first time. The first frame comes before the
+                // style and only clears the stencil, so the next frame that grows it is the first to draw the style.
+                recording.newProgramFrameStart = renderStart - recording.start;
+            }
+
+            if (this._programStepsMeasurement) measureProgramSteps(this.painter, this._programStepsMeasurement);
         }
+
+        if (this._showCameraDebug && DebugModule.updateCameraDebug) {
+            this._cameraDebugElement = DebugModule.updateCameraDebug(this._cameraDebugElement || null, this._controlContainer, this.transform);
+        }
+
+        if (performanceStatistics) performanceStatistics.endFrame();
 
         this.fire(new Event('render'));
 
         if (this.loaded() && !this._loaded) {
             this._loaded = true;
             LivePerformanceUtils.mark(LivePerformanceMarkers.load);
+            const recording = this._programRecordingDuringLoad;
+            if (recording) {
+                recording.zoom = this.getZoom();
+                recording.loadTime = browser.now() - recording.start;
+            }
             this.fire(new Event('load'));
         }
 
@@ -4408,8 +4806,9 @@ export class Map extends Camera {
             this._styleDirty = true;
         }
 
-        // Whenever precipitation effects are present -> force constant redraw
-        if (this.style && (this.style.snow || this.style.rain)) {
+        // Background patterns are rasterized in a worker thread, while
+        // it's still in progress we need to keep rendering
+        if (this.style && this.style.imageManager.hasPatternsInFlight()) {
             this._styleDirty = true;
         }
 
@@ -4420,49 +4819,7 @@ export class Map extends Camera {
             this.style._releaseSymbolFadeTiles();
         }
 
-        if (gpuTimer) {
-            const renderCPUTime = browser.now() - frameStartTime;
-            gl.endQuery(extTimerQuery.TIME_ELAPSED_EXT);
-            setTimeout(() => {
-                const renderGPUTime = gl.getQueryParameter(gpuTimer, gl.QUERY_RESULT) / (1000 * 1000);
-                gl.deleteQuery(gpuTimer);
-                this.fire(new Event('gpu-timing-frame', {
-                    cpuTime: renderCPUTime,
-                    gpuTime: renderGPUTime
-                }));
-                PerformanceUtils.mark(PerformanceMarkers.frameGPU, {
-                    startTime: frameStartTime,
-                    detail: {
-                        gpuTime: renderGPUTime
-                    }
-                });
-            }, 50); // Wait 50ms to give time for all GPU calls to finish before querying
-        }
-
         PerformanceUtils.endMeasure(m);
-
-        if (this.listens('gpu-timing-layer')) {
-            // Resetting the Painter's per-layer timing queries here allows us to isolate
-            // the queries to individual frames.
-            const frameLayerQueries = this.painter.collectGpuTimers();
-
-            setTimeout(() => {
-                const renderedLayerTimes = this.painter.queryGpuTimers(frameLayerQueries);
-
-                this.fire(new Event('gpu-timing-layer', {
-                    layerTimes: renderedLayerTimes
-                }));
-            }, 50); // Wait 50ms to give time for all GPU calls to finish before querying
-        }
-
-        if (this.listens('gpu-timing-deferred-render')) {
-            const deferredRenderQueries = this.painter.collectDeferredRenderGpuQueries();
-
-            setTimeout(() => {
-                const gpuTime = this.painter.queryGpuTimeDeferredRender(deferredRenderQueries);
-                this.fire(new Event('gpu-timing-deferred-render', {gpuTime}));
-            }, 50); // Wait 50ms to give time for all GPU calls to finish before querying
-        }
 
         // Schedule another render frame if it's needed.
         //
@@ -4471,7 +4828,14 @@ export class Map extends Camera {
         // Style#updateSources could have caused them to be set again.
         const somethingDirty = this._sourcesDirty || this._styleDirty || this._placementDirty || averageElevationChanged;
 
-        if (somethingDirty || this._repaint) {
+        // Precipitation animates on its own, so keep repainting; its properties only
+        // change with zoom, light or transitions, which already dirty the style
+        const precipitating = !!(this.style && (this.style.snow || this.style.rain));
+
+        // The measurement runs after a frame; the map stays busy until it's done
+        const measuring = !!this._programStepsMeasurement && this._programStepsMeasurement.state !== 'done';
+
+        if (somethingDirty || this._repaint || precipitating || measuring) {
             this.triggerRepaint();
         } else {
             const willIdle = this.idle();
@@ -4488,12 +4852,12 @@ export class Map extends Camera {
                 if (willIdle) {
                     this.fire(new Event('idle'));
                     this._isInitialLoad = false;
-                    // check the options to see if need to calculate the speed index
-                    if (this.speedIndexTiming) {
-                        const speedIndexNumber = this._calculateSpeedIndex();
-                        this.fire(new Event('speedindexcompleted', {speedIndex: speedIndexNumber}));
-                        this.speedIndexTiming = false;
-                    }
+                }
+
+                if (willIdle && this.style) {
+                    // Once the map is idle the load is over, stop the list precompile.
+                    this.painter.stopListPrecompiler('contextAlive');
+                    this.style.handleIdle();
                 }
             }
         }
@@ -4508,7 +4872,7 @@ export class Map extends Camera {
                     height: this.painter.height,
                     interactionRange: this._interactionRange,
                     visibilityHidden: this._visibilityHidden,
-                    terrainEnabled: !!this.painter.style.getTerrain(),
+                    terrainEnabled: this.painter.style.hasTerrain(),
                     fogEnabled: !!this.painter.style.getFog(),
                     projection: this.getProjection().name,
                     zoom: this.transform.zoom,
@@ -4608,24 +4972,38 @@ export class Map extends Camera {
     * and the Mapbox Terms of Service are available at https://www.mapbox.com/tos/
     ******************************************************************************/
 
+    _isTokenExpired() {
+        return this._tokenExpiration != null && Date.now() > this._tokenExpiration;
+    }
+
+    _revokeAuth() {
+        const gl = this.painter.context.gl;
+        storeAuthState(gl, false);
+
+        if (this._logoControl instanceof LogoControl) {
+            this._logoControl._updateLogo();
+        }
+
+        if (gl) {
+            gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        }
+
+        if (!this._silenceAuthErrors) {
+            this.fire(new ErrorEvent(new Error('A valid Mapbox access token is required to use Mapbox GL JS. To create an account or a new access token, visit https://account.mapbox.com/')));
+        }
+    }
+
     _authenticate() {
-        getMapSessionAPI(this._getMapId(), this._requestManager._skuToken, this._requestManager._customAccessToken, (err) => {
+        getMapSessionAPI(this._getMapId(), this._requestManager._skuToken, this._requestManager._customAccessToken, (err?: Error | null) => {
             if (err) {
                 // throwing an error here will cause the callback to be called again unnecessarily
-                if (err.message === AUTH_ERR_MSG || (err as any).status === 401) {
-                    const gl = this.painter.context.gl;
-                    storeAuthState(gl, false);
-                    if (this._logoControl instanceof LogoControl) {
-                        this._logoControl._updateLogo();
-                    }
-                    if (gl) gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
-
-                    if (!this._silenceAuthErrors) {
-                        this.fire(new ErrorEvent(new Error('A valid Mapbox access token is required to use Mapbox GL JS. To create an account or a new access token, visit https://account.mapbox.com/')));
-                    }
+                if (err.message === AUTH_ERR_MSG || (err as AJAXError).status === 401) {
+                    this._revokeAuth();
                 }
             }
         });
+
+        if (this._isTokenExpired()) this._revokeAuth();
 
         postMapLoadEvent(this._getMapId(), this._requestManager._skuToken, this._requestManager._customAccessToken, () => {});
     }
@@ -4634,66 +5012,34 @@ export class Map extends Camera {
     PRECEDING CODE VIOLATES THE MAPBOX TERMS OF SERVICE  ******/
 
     _postStyleLoadEvent() {
-        if (!this.style.globalId) {
+        if (!this.style!.globalId) {
             return;
         }
 
         postStyleLoadEvent(this._requestManager._customAccessToken, {
             map: this,
-            // @ts-expect-error - TS2353 - Object literal may only specify known properties, and 'skuToken' does not exist in type 'StyleLoadEventInput'.
-            skuToken: this._requestManager._skuToken,
-            style: this.style.globalId,
-            importedStyles: this.style.getImportGlobalIds()
+            style: this.style!.globalId,
+            importedStyles: this.style!.getImportGlobalIds()
         });
+    }
+
+    _postStyleWithAppearanceEvent() {
+        if (!this.style!.globalId || !this.style!.hasAppearances()) {
+            return;
+        }
+
+        this.fire('telemetry', {eventType: 'metrics', attributes: [{name: 'maps/js/layer-animations/style-with-appearances'}]});
+    }
+
+    _postAddingAppearancesToStyleEvent() {
+        this.fire('telemetry', {eventType: 'metrics', attributes: [{name: 'maps/js/layer-animations/runtime-appearances'}]});
     }
 
     _updateTerrain() {
         // Recalculate if enabled/disabled and calculate elevation cover. As camera is using elevation tiles before
         // render (and deferred update after zoom recalculation), this needs to be called when removing terrain source.
         const adaptCameraAltitude = this._isDragging();
-        this.painter.updateTerrain(this.style, adaptCameraAltitude);
-    }
-
-    _calculateSpeedIndex(): number {
-        const finalFrame = this.painter.canvasCopy();
-        const canvasCopyInstances = this.painter.getCanvasCopiesAndTimestamps();
-        canvasCopyInstances.timeStamps.push(performance.now());
-
-        const gl = this.painter.context.gl;
-        const framebuffer = gl.createFramebuffer();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-
-        function read(texture?: WebGLTexture | null) {
-            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-            const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
-            gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-            return pixels;
-        }
-
-        return this._canvasPixelComparison(read(finalFrame), canvasCopyInstances.canvasCopies.map(read), canvasCopyInstances.timeStamps);
-    }
-
-    _canvasPixelComparison(finalFrame: Uint8Array, allFrames: Uint8Array[], timeStamps: number[]): number {
-        let finalScore = timeStamps[1] - timeStamps[0];
-        const numPixels = finalFrame.length / 4;
-
-        for (let i = 0; i < allFrames.length; i++) {
-            const frame = allFrames[i];
-            let cnt = 0;
-            for (let j = 0; j < frame.length; j += 4) {
-                if (frame[j] === finalFrame[j] &&
-                    frame[j + 1] === finalFrame[j + 1] &&
-                    frame[j + 2] === finalFrame[j + 2] &&
-                    frame[j + 3] === finalFrame[j + 3]) {
-                    cnt = cnt + 1;
-                }
-            }
-            //calculate the % visual completeness
-            const interval = timeStamps[i + 2] - timeStamps[i + 1];
-            const visualCompletness = cnt / numPixels;
-            finalScore +=  interval * (1 - visualCompletness);
-        }
-        return finalScore;
+        this.painter.updateTerrain(this.style!, adaptCameraAltitude);
     }
 
     /**
@@ -4709,6 +5055,7 @@ export class Map extends Camera {
      * map.remove();
      */
     remove() {
+        if (this._removed) return;
         if (this._hash) this._hash.remove();
 
         for (const control of this._controls) control.onRemove(this);
@@ -4723,7 +5070,7 @@ export class Map extends Camera {
         if (this.style) {
             this.style.destroy();
         }
-        this.indoor.destroy();
+        this.stopPerformanceStatisticsCollection();
         this.painter.destroy();
         if (this.handlers) this.handlers.destroy();
         this.handlers = undefined;
@@ -4745,10 +5092,10 @@ export class Map extends Camera {
         this._controlContainer.remove();
         this._missingCSSCanary.remove();
 
-        this._canvas = (undefined as any);
-        this._canvasContainer = (undefined as any);
-        this._controlContainer = (undefined as any);
-        this._missingCSSCanary = (undefined as any);
+        this._canvas = undefined!;
+        this._canvasContainer = undefined!;
+        this._controlContainer = undefined!;
+        this._missingCSSCanary = undefined!;
 
         this._container.classList.remove('mapboxgl-map');
         this._container.removeEventListener('scroll', this._onMapScroll, false);
@@ -4756,11 +5103,79 @@ export class Map extends Camera {
         PerformanceUtils.clearMetrics();
         removeAuthState(this.painter.context.gl);
 
-        mapSessionAPI.remove();
-        mapLoadEvent.remove();
+        mapSessionAPI.remove(this._getMapId());
+        mapLoadEvent.remove(this._getMapId());
 
         this._removed = true;
         this.fire(new Event('remove'));
+    }
+
+    /**
+     * Starts the collection of render performance statistics, for development purposes.
+     * The map calls `callback` at the end of the first rendered frame after each sampling window
+     * of `options.samplingDurationMillis`. A map that does not render does not call `callback`.
+     * Collection is off by default and adds no work to the render loop until it starts.
+     *
+     * A call while collection runs stops that collection and starts a new one.
+     * A call with invalid options throws an error and does not change the collection that runs.
+     * Collection can start a few frames after the call, while the map loads the code that collects the statistics.
+     *
+     * This API is experimental and may change in future releases.
+     *
+     * @experimental
+     * @param {PerformanceStatisticsOptions} options The samplers to enable and the sampling duration.
+     * @param {Function} callback Called with the {@link PerformanceStatistics} of each sampling window.
+     * @returns {Map} Returns itself to allow for method chaining.
+     * @example
+     * map.startPerformanceStatisticsCollection({samplers: ['per-frame'], samplingDurationMillis: 1000}, (statistics) => {
+     *     console.log(statistics.mapRenderDurationStatistics.medianMillis);
+     * });
+     */
+    startPerformanceStatisticsCollection(options: PerformanceStatisticsOptions, callback: (statistics: PerformanceStatistics) => void): this {
+        const {samplers, samplingDurationMillis} = options;
+        if (!Array.isArray(samplers) || !samplers.every(sampler => sampler === 'cumulative' || sampler === 'per-frame')) {
+            throw new Error(`samplers must be an array of 'cumulative', 'per-frame'.`);
+        }
+        if (!(samplingDurationMillis >= 0)) {
+            throw new Error(`samplingDurationMillis must be zero or positive, got ${samplingDurationMillis}.`);
+        }
+        this.stopPerformanceStatisticsCollection();
+
+        // The collector lives in the lazy-loaded Debug module; a stop or a restart before it loads cancels this start.
+        const request = this._performanceStatisticsRequest = {};
+        const start = () => {
+            const Collector = DebugModule.PerformanceStatisticsCollector;
+            if (!Collector || this._performanceStatisticsRequest !== request) return false;
+            this.painter.context.performanceStatistics = new Collector(options, this.painter.cache.size, callback);
+            return true;
+        };
+        if (DebugModule.loaded) {
+            start();
+        } else {
+            // A repaint requested right after this call has already rendered without the collector, so render again.
+            // eslint-disable-next-line @typescript-eslint/no-floating-promises
+            prepareDebug().then(() => { if (start()) this.triggerRepaint(); });
+        }
+        return this;
+    }
+
+    /**
+     * Stops the collection of render performance statistics started by {@link Map#startPerformanceStatisticsCollection}.
+     * A call when collection does not run has no effect.
+     *
+     * This API is experimental and may change in future releases.
+     *
+     * @experimental
+     * @returns {Map} Returns itself to allow for method chaining.
+     * @example
+     * map.stopPerformanceStatisticsCollection();
+     */
+    stopPerformanceStatisticsCollection(): this {
+        const stats = this.painter.context.performanceStatistics;
+        if (stats) stats.stop();
+        this.painter.context.performanceStatistics = null;
+        this._performanceStatisticsRequest = undefined;
+        return this;
     }
 
     /**
@@ -4780,7 +5195,10 @@ export class Map extends Camera {
 
     _triggerFrame(render: boolean) {
         this._renderNextFrame = this._renderNextFrame || render;
-        if (this.style && !this._frame) {
+        if (!this.style || this._frame) return;
+
+        const provider = this._animationFrameProvider;
+        if (!provider) {
             this._frame = browser.frame((paintStartTimeStamp: number) => {
                 const isRenderFrame = !!this._renderNextFrame;
                 PerformanceUtils.frame(paintStartTimeStamp, isRenderFrame);
@@ -4790,6 +5208,36 @@ export class Map extends Camera {
                     this._render(paintStartTimeStamp);
                 }
             });
+            return;
+        }
+
+        // `_frame` stays non-null while `_render` runs so a synchronous provider's
+        // re-entrant repaint can't recurse. A microtask schedules the follow-up
+        // frame after the stack unwinds. Don't fold the branch above into this
+        // one: holding `_frame` through `_render` measurably slows the default
+        // rAF loop.
+        const drainFrame = (paintStartTimeStamp: number) => {
+            const isRenderFrame = !!this._renderNextFrame;
+            PerformanceUtils.frame(paintStartTimeStamp, isRenderFrame);
+            this._renderNextFrame = null;
+            try {
+                if (isRenderFrame) this._render(paintStartTimeStamp);
+            } finally {
+                this._frame = null;
+            }
+            if (isRenderFrame && !this._removed) {
+                // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                Promise.resolve().then(() => this._triggerFrame(false));
+            }
+        };
+
+        let handle: number | null = null;
+        this._frame = {cancel: () => { if (handle !== null) provider.cancelAnimationFrame(handle); }};
+        try {
+            handle = provider.requestAnimationFrame(drainFrame);
+        } catch (e) {
+            this._frame = null;
+            throw e;
         }
     }
 
@@ -4812,7 +5260,7 @@ export class Map extends Camera {
         this._update();
     }
 
-    _onWindowResize(event: UIEvent) {
+    _onWindowResize(event: globalThis.Event) {
         if (this._trackResize) {
             this.resize({originalEvent: event})._update();
         }
@@ -4824,7 +5272,7 @@ export class Map extends Camera {
         }
     }
 
-    /** @section {Debug features} */
+    /** @section Debug features */
 
     /**
      * Gets and sets a Boolean indicating whether the map will render an outline
@@ -4841,7 +5289,8 @@ export class Map extends Camera {
     set showTileBoundaries(value: boolean) {
         if (this._showTileBoundaries === value) return;
         this._showTileBoundaries = value;
-        this._tp.refreshUI();
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (value) prepareDebug();
         this._update();
     }
 
@@ -4863,7 +5312,6 @@ export class Map extends Camera {
     set showParseStatus(value: boolean) {
         if (this._showParseStatus === value) return;
         this._showParseStatus = value;
-        this._tp.refreshUI();
         this._update();
     }
 
@@ -4884,7 +5332,6 @@ export class Map extends Camera {
     set showTerrainWireframe(value: boolean) {
         if (this._showTerrainWireframe === value) return;
         this._showTerrainWireframe = value;
-        this._tp.refreshUI();
         this._update();
     }
 
@@ -4905,7 +5352,6 @@ export class Map extends Camera {
     set showLayers2DWireframe(value: boolean) {
         if (this._showLayers2DWireframe === value) return;
         this._showLayers2DWireframe = value;
-        this._tp.refreshUI();
         this._update();
     }
 
@@ -4926,26 +5372,18 @@ export class Map extends Camera {
     set showLayers3DWireframe(value: boolean) {
         if (this._showLayers3DWireframe === value) return;
         this._showLayers3DWireframe = value;
-        this._tp.refreshUI();
         this._update();
     }
 
-    /**
-     * Gets and sets a Boolean indicating whether the speedindex metric calculation is on or off
-     *
-     * @private
-     * @name speedIndexTiming
-     * @type {boolean}
-     * @instance
-     * @memberof Map
-     * @example
-     * map.speedIndexTiming = true;
-     */
-    get speedIndexTiming(): boolean { return !!this._speedIndexTiming; }
-    set speedIndexTiming(value: boolean) {
-        if (this._speedIndexTiming === value) return;
-        this._speedIndexTiming = value;
-        this._update();
+    get showElevationIdDebug(): boolean { return this.painter ? this.painter._debugParams.showElevationIdDebug : false; }
+    set showElevationIdDebug(value: boolean) {
+        if (!this.painter || this.painter._debugParams.showElevationIdDebug === value) return;
+        this.painter._debugParams.showElevationIdDebug = value;
+        if (this.style && value) {
+            this.style._reloadSources();
+        } else {
+            this._update();
+        }
     }
 
     /**
@@ -4961,7 +5399,103 @@ export class Map extends Camera {
     set showPadding(value: boolean) {
         if (this._showPadding === value) return;
         this._showPadding = value;
-        this._tp.refreshUI();
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (value) prepareDebug();
+        this._update();
+    }
+
+    /**
+     * Gets and sets a Boolean indicating whether the map will render the tile
+     * timestamps.
+     *
+     * Each tile label shows the `Last-Modified` and expiration times of the tile.
+     * The label shows `n/a` when the tile response has no such header.
+     *
+     * @name showTimestamps
+     * @type {boolean}
+     * @instance
+     * @memberof Map
+     * @private
+     * @example
+     * map.showTimestamps = true;
+     */
+    get showTimestamps(): boolean { return !!this._showTimestamps; }
+    set showTimestamps(value: boolean) {
+        if (this._showTimestamps === value) return;
+        this._showTimestamps = value;
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (value) prepareDebug();
+        this._update();
+    }
+
+    /**
+     * Gets and sets a Boolean indicating whether the map will render the camera
+     * center, zoom, pitch and bearing in the top left corner of the map.
+     *
+     * @name showCameraDebug
+     * @type {boolean}
+     * @instance
+     * @memberof Map
+     * @private
+     * @example
+     * map.showCameraDebug = true;
+     */
+    get showCameraDebug(): boolean { return !!this._showCameraDebug; }
+    set showCameraDebug(value: boolean) {
+        if (this._showCameraDebug === value) return;
+        this._showCameraDebug = value;
+        if (!value && this._cameraDebugElement) {
+            this._cameraDebugElement.remove();
+            this._cameraDebugElement = null;
+        }
+        // The camera state is not part of the frame, so render again when the debug module is ready.
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (value) prepareDebug().then(() => this._update());
+        this._update();
+    }
+
+    /**
+     * Gets and sets a Boolean indicating whether the map will render the light
+     * brightness of the style.
+     *
+     * Each tile label shows the brightness that the style lights give.
+     *
+     * @name showLightDebug
+     * @type {boolean}
+     * @instance
+     * @memberof Map
+     * @private
+     * @example
+     * map.showLightDebug = true;
+     */
+    get showLightDebug(): boolean { return !!this._showLightDebug; }
+    set showLightDebug(value: boolean) {
+        if (this._showLightDebug === value) return;
+        this._showLightDebug = value;
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (value) prepareDebug();
+        this._update();
+    }
+
+    /**
+     * Gets and sets a Boolean indicating whether the map will render an outline
+     * around the bounding box of each 3D model.
+     * This information is useful for debugging.
+     *
+     * @name showModelBounds
+     * @type {boolean}
+     * @instance
+     * @memberof Map
+     * @private
+     * @example
+     * map.showModelBounds = true;
+     */
+    get showModelBounds(): boolean { return !!this._showModelBounds; }
+    set showModelBounds(value: boolean) {
+        if (this._showModelBounds === value) return;
+        this._showModelBounds = value;
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (value) prepareDebug();
         this._update();
     }
 
@@ -4980,11 +5514,12 @@ export class Map extends Camera {
     set showCollisionBoxes(value: boolean) {
         if (this._showCollisionBoxes === value) return;
         this._showCollisionBoxes = value;
-        this._tp.refreshUI();
-        if (value) {
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (value) prepareDebug();
+        if (this.style && value) {
             // When we turn collision boxes on we have to generate them for existing tiles
             // When we turn them off, there's no cost to leaving existing boxes in place
-            this.style._generateCollisionBoxes();
+            this.style._reloadSources();
         } else {
             // Otherwise, call an update to remove collision boxes
             this._update();
@@ -5007,7 +5542,6 @@ export class Map extends Camera {
     set showOverdrawInspector(value: boolean) {
         if (this._showOverdrawInspector === value) return;
         this._showOverdrawInspector = value;
-        this._tp.refreshUI();
         this._update();
     }
 
@@ -5025,13 +5559,9 @@ export class Map extends Camera {
     set repaint(value: boolean) {
         if (this._repaint !== value) {
             this._repaint = value;
-            this._tp.refreshUI();
             this.triggerRepaint();
         }
     }
-    // show vertices
-    get vertices(): boolean { return !!this._vertices; }
-    set vertices(value: boolean) { this._vertices = value; this._update(); }
 
     /**
     * Display tile AABBs for debugging
@@ -5043,7 +5573,6 @@ export class Map extends Camera {
     set showTileAABBs(value: boolean) {
         if (this._showTileAABBs === value) return;
         this._showTileAABBs = value;
-        this._tp.refreshUI();
         if (!value) { Debug.clearAabbs(); return; }
         this._update();
     }
@@ -5051,6 +5580,57 @@ export class Map extends Camera {
     // for cache browser tests
     _setCacheLimits(limit: number, checkThreshold: number) {
         setCacheLimits(limit, checkThreshold);
+    }
+
+    /** Get recorded programs during a load.
+     * @private
+     */
+    _getRecordedProgramsDuringLoad(): {
+        style: string | null;
+        zoom: number | null;
+        loadTime: number;
+        renderer: string | null | undefined;
+        blendFuncExtended: boolean;
+        parallelShaderCompile: boolean;
+        programs: Array<{key: string; firstUse: number}>;
+        firstFrameEnd: number | null;
+        newProgramFrameStart: number | null;
+        styleZoom: number;
+    } | null {
+        const recording = this._programRecordingDuringLoad;
+        if (!recording || recording.loadTime === null) return null;
+        const {renderer, extBlendFuncExtended, extParallelShaderCompile} = this.painter.context;
+        return {
+            style: this.style!.globalId,
+            zoom: recording.zoom,
+            loadTime: recording.loadTime,
+            renderer,
+            blendFuncExtended: !!extBlendFuncExtended,
+            parallelShaderCompile: !!extParallelShaderCompile,
+            programs: Array.from(recording.firstUse, ([key, firstUse]) => ({key, firstUse})),
+            firstFrameEnd: recording.firstFrameEnd,
+            newProgramFrameStart: recording.newProgramFrameStart,
+            // Where a map that sets no camera opens.
+            styleZoom: this.style!.stylesheet.zoom ?? 0,
+        };
+    }
+
+    /** Get the measured build steps of the measureProgramSteps entries' programs, or null until they're measured.
+     * @private
+     */
+    _getMeasuredProgramSteps(): {
+        renderer: string | null | undefined;
+        blendFuncExtended: boolean;
+        parallelShaderCompile: boolean;
+        entries: Array<string>;
+        programs: Array<{entry: string; steps: ProgramSteps}>;
+        missing: Array<string>;
+    } | null {
+        const measurement = this._programStepsMeasurement;
+        if (!measurement || measurement.state !== 'done') return null;
+        const {renderer, extBlendFuncExtended, extParallelShaderCompile} = this.painter.context;
+        const {entries, programs, missing} = measurement;
+        return {renderer, blendFuncExtended: !!extBlendFuncExtended, parallelShaderCompile: !!extParallelShaderCompile, entries, programs, missing};
     }
 
     /**
@@ -5155,18 +5735,18 @@ export class Map extends Camera {
 
 /**
  * A [`Point` geometry](https://github.com/mapbox/point-geometry) object, which has
- * `x` and `y` properties representing screen coordinates in pixels.
+ * `x` and `y` screen coordinates in pixels, or other units.
  *
  * @typedef {Point} Point
  * @example
- * const point = new mapboxgl.Point(-77, 38);
+ * const point = new mapboxgl.Point(400, 525);
  */
 
 /**
- * A {@link Point} or an array of two numbers representing `x` and `y` screen coordinates in pixels.
+ * A {@link Point} or an array of two numbers representing `x` and `y` screen coordinates in pixels, or other units.
  *
  * @typedef {(Point | Array<number>)} PointLike
  * @example
- * const p1 = new mapboxgl.Point(-77, 38); // a PointLike which is a Point
- * const p2 = [-77, 38]; // a PointLike which is an array of two numbers
+ * const p1 = new mapboxgl.Point(400, 525); // a PointLike which is a Point
+ * const p2 = [400, 525]; // a PointLike which is an array of two numbers
  */

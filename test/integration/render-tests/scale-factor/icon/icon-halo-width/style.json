@@ -2,10 +2,13 @@
   "version": 8,
   "metadata": {
     "test": {
+      "spriteFormat": "raster",
       "width": 128,
       "height": 128,
       "scaleFactor": 2,
-      "collisionDebug": true
+      "image-threshold": [
+        {"platform-tag-contains": "native", "threshold": 0.00287}
+      ]
     }
   },
   "sources": {
@@ -50,6 +53,13 @@
   },
   "sprite": "local://sprites/sprite",
   "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "white"
+      }
+    },
     {
       "id": "symbol-x2",
       "type": "symbol",

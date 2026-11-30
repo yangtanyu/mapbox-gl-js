@@ -3,9 +3,11 @@
   "metadata": {
     "test": {
       "collisionDebug": true,
-      "spriteFormat": "icon_set",
       "height": 256,
-      "width" : 256
+      "width" : 256,
+      "image-threshold": [
+        {"platform-tag-contains": "metal", "threshold": 0.0003}
+      ]
     }
   },
   "center": [

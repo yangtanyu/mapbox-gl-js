@@ -10,10 +10,12 @@ export default class WorkerPool {
     static workerCount: number;
 
     active: Partial<Record<number | string, boolean>>;
-    workers: Array<Worker>;
-
-    constructor() {
+    workers: Array<Worker> | null;
+    name?: string;
+    constructor(name?: string) {
         this.active = {};
+        this.workers = null;
+        this.name = name;
     }
 
     acquire(mapId: number | string, count = WorkerPool.workerCount): Array<Worker> {
@@ -22,7 +24,8 @@ export default class WorkerPool {
             // client code has had a chance to set it.
             this.workers = [];
             while (this.workers.length < count) {
-                this.workers.push(createWorker());
+                const w = createWorker(`${this.name || ''}WorkerPool: ${mapId}-${this.workers.length}`);
+                this.workers.push(w);
             }
         }
 
@@ -36,7 +39,7 @@ export default class WorkerPool {
             this.workers.forEach((w) => {
                 w.terminate();
             });
-            this.workers = (null as any);
+            this.workers = null;
         }
     }
 
@@ -52,3 +55,11 @@ export default class WorkerPool {
 // extensive benchmarking showed 2 to be the best default for both desktop and mobile devices;
 // we can't rely on hardwareConcurrency because of wild inconsistency of reported numbers between browsers
 WorkerPool.workerCount = 2;
+
+export function getWorkerCount(): number {
+    return WorkerPool.workerCount;
+}
+
+export function setWorkerCount(count: number) {
+    WorkerPool.workerCount = count;
+}

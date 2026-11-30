@@ -2,7 +2,8 @@
   "version": 8,
   "metadata": {
     "test": {
-      "height": 256
+      "height": 256,
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPSNAT-4283"]
     }
   },
   "sources": {
@@ -15,7 +16,7 @@
           {
             "type": "Feature",
             "properties": {
-              "property": "generic_icon"
+              "property": "information"
             },
             "geometry": {
               "type": "Polygon",
@@ -48,7 +49,7 @@
           {
             "type": "Feature",
             "properties": {
-              "property": "generic_metro"
+              "property": "car"
             },
             "geometry": {
               "type": "Polygon",
@@ -82,7 +83,7 @@
       }
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "pitch": 60,
   "zoom": 18,
   "layers": [

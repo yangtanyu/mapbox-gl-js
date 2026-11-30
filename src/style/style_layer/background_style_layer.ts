@@ -1,16 +1,17 @@
 import StyleLayer from '../style_layer';
 import {getLayoutProperties, getPaintProperties} from './background_style_layer_properties';
 
-import type {Transitionable, Transitioning, PossiblyEvaluated, ConfigOptions} from '../properties';
+import type {PossiblyEvaluated, ConfigOptions} from '../properties';
 import type {PaintProps} from './background_style_layer_properties';
 import type {LayerSpecification} from '../../style-spec/types';
 import type {CreateProgramParams} from '../../render/painter';
 import type {LUT} from "../../util/lut";
+import type {ProgramName} from '../../render/program';
 
 class BackgroundStyleLayer extends StyleLayer {
-    override _transitionablePaint: Transitionable<PaintProps>;
-    override _transitioningPaint: Transitioning<PaintProps>;
-    override paint: PossiblyEvaluated<PaintProps>;
+    override type!: 'background';
+
+    override paint!: PossiblyEvaluated<PaintProps>;
 
     constructor(layer: LayerSpecification, scope: string, lut: LUT | null, options?: ConfigOptions | null) {
         const properties = {
@@ -20,7 +21,7 @@ class BackgroundStyleLayer extends StyleLayer {
         super(layer, properties, scope, lut, options);
     }
 
-    override getProgramIds(): Array<string> {
+    override getProgramIds(): ProgramName[] {
         const image = this.paint.get('background-pattern');
         return [image ? 'backgroundPattern' : 'background'];
     }
@@ -31,7 +32,7 @@ class BackgroundStyleLayer extends StyleLayer {
         };
     }
 
-    override is3D(): boolean {
+    override is3D(terrainEnabled?: boolean): boolean {
         return this.paint.get('background-pitch-alignment') === 'viewport';
     }
 }

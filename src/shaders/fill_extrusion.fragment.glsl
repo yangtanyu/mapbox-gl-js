@@ -1,9 +1,14 @@
 #include "_prelude_fog.fragment.glsl"
 #include "_prelude_shadow.fragment.glsl"
 #include "_prelude_lighting.glsl"
+#include "_prelude_indicator_cutout.fragment.glsl"
+#include "_prelude_feature_cutout.fragment.glsl"
 
 in vec4 v_color;
 in vec4 v_flat;
+#if defined(RENDER_FRONT_CUTOFF) || defined(ROUTE_CORRIDOR)
+in float v_dither_opacity;
+#endif
 
 #ifdef RENDER_SHADOWS
 in highp vec4 v_pos_light_view_0;
@@ -36,6 +41,7 @@ in float v_has_floodlight;
 #endif
 
 in float v_height;
+
 
 #pragma mapbox: define highp float emissive_strength
 
@@ -113,7 +119,7 @@ float flood_radiance = 0.0;
     shadowed_lighting_factor = shadowed_light_factor_normal(normal, v_pos_light_view_0, v_pos_light_view_1, 1.0 / gl_FragCoord.w);
 #endif // RENDER_CUTOFF
     color.rgb = apply_lighting(color.rgb, normal, shadowed_lighting_factor);
-#endif // !FLOOD_LIGHT 
+#endif // !FLOOD_LIGHT
 #else // RENDER_SHADOWS
     color.rgb = apply_lighting(color.rgb, normal);
 #ifdef FLOOD_LIGHT
@@ -131,6 +137,19 @@ float flood_radiance = 0.0;
 
 #ifdef INDICATOR_CUTOUT
     color = applyCutout(color, h);
+#endif
+
+#if defined(RENDER_FRONT_CUTOFF) || defined(ROUTE_CORRIDOR)
+    if (v_dither_opacity < 1.0) {
+        int index = viewport_dither_index(gl_FragCoord.xy);
+        if (v_dither_opacity < DITHER_THRESHOLDS[index]) {
+            discard;
+        }
+    }
+#endif
+
+#ifdef FEATURE_CUTOUT
+    color = apply_feature_cutout(color, gl_FragCoord, get_cutout_factors(gl_FragCoord).x, 0.0);
 #endif
 
     glFragColor = color;

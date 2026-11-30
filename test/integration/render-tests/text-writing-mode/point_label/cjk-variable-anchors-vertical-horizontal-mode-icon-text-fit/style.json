@@ -2,12 +2,17 @@
   "version": 8,
   "metadata": {
     "test": {
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPSNAT-4295"],
       "height": 128,
-      "width": 128
+      "width": 128,
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.00733}
+      ]
     }
   },
   "center": [ 0, 0 ],
   "zoom": 0,
+  "camera": {"camera-projection": "orthographic"},
   "sources": {
     "point": {
       "type": "geojson",

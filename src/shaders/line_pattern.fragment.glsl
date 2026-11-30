@@ -1,10 +1,12 @@
 #include "_prelude_fog.fragment.glsl"
 #include "_prelude_lighting.glsl"
 #include "_prelude_shadow.fragment.glsl"
+#include "_prelude_indicator_cutout.fragment.glsl"
 
 uniform highp float u_device_pixel_ratio;
 uniform highp float u_width_scale;
 uniform highp float u_alpha_discard_threshold;
+uniform lowp float u_opacity_multiplier;
 uniform highp vec2 u_texsize;
 uniform highp float u_tile_units_to_pixels;
 uniform highp vec2 u_trim_offset;
@@ -12,6 +14,14 @@ uniform highp vec2 u_trim_fade_range;
 uniform lowp vec4 u_trim_color;
 
 uniform sampler2D u_image;
+
+#ifdef APPLY_LUT_ON_GPU
+uniform highp sampler3D u_lutTexture;
+#endif
+
+#ifdef LINE_PATTERN_TRANSITION
+uniform float u_pattern_transition;
+#endif
 
 in vec2 v_normal;
 in vec2 v_width2;
@@ -41,21 +51,27 @@ in highp vec4 v_pos_light_view_1;
 in highp float v_depth;
 #endif
 
-uniform float u_emissive_strength;
-
-#pragma mapbox: define mediump vec4 pattern
+#pragma mapbox: define mediump uvec4 pattern
+#ifdef LINE_PATTERN_TRANSITION
+#pragma mapbox: define mediump uvec4 pattern_b
+#endif
 #pragma mapbox: define mediump float pixel_ratio
 #pragma mapbox: define mediump float blur
 #pragma mapbox: define mediump float opacity
+#pragma mapbox: define lowp float emissive_strength
 
 void main() {
-    #pragma mapbox: initialize mediump vec4 pattern
+    #pragma mapbox: initialize mediump uvec4 pattern
+    #ifdef LINE_PATTERN_TRANSITION
+    #pragma mapbox: initialize mediump uvec4 pattern_b
+    #endif
     #pragma mapbox: initialize mediump float pixel_ratio
     #pragma mapbox: initialize mediump float blur
     #pragma mapbox: initialize mediump float opacity
+    #pragma mapbox: initialize lowp float emissive_strength
 
-    vec2 pattern_tl = pattern.xy;
-    vec2 pattern_br = pattern.zw;
+    vec2 pattern_tl = vec2(pattern.xy);
+    vec2 pattern_br = vec2(pattern.zw);
 
     vec2 display_size = (pattern_br - pattern_tl) / pixel_ratio;
 
@@ -79,9 +95,21 @@ void main() {
 
     vec2 texel_size = 1.0 / u_texsize;
 
-    highp vec2 pos = mix(pattern_tl * texel_size - texel_size, pattern_br * texel_size + texel_size, vec2(x, y));
-    highp vec2 lod_pos = mix(pattern_tl * texel_size - texel_size, pattern_br * texel_size + texel_size, vec2(pattern_x, y));
+    highp vec2 pos = mix(pattern_tl * texel_size, pattern_br * texel_size, vec2(x, y));
+    highp vec2 lod_pos = mix(pattern_tl * texel_size, pattern_br * texel_size, vec2(pattern_x, y));
     vec4 color = textureLodCustom(u_image, pos, lod_pos);
+
+#ifdef APPLY_LUT_ON_GPU
+    color = applyLUT(u_lutTexture, color);
+#endif
+
+#ifdef LINE_PATTERN_TRANSITION
+    vec2 pattern_b_tl = vec2(pattern_b.xy);
+    vec2 pattern_b_br = vec2(pattern_b.zw);
+    highp vec2 pos_b = mix(pattern_b_tl * texel_size, pattern_b_br * texel_size, vec2(x, y));
+    vec4 color_b = textureLodCustom(u_image, pos_b, lod_pos);
+    color = color * (1.0 - u_pattern_transition) + color_b * u_pattern_transition;
+#endif
 
 #ifdef RENDER_LINE_TRIM_OFFSET
     highp float trim_start = u_trim_offset[0];
@@ -120,11 +148,11 @@ void main() {
 #endif
 
 #ifdef LIGHTING_3D_MODE
-    color = apply_lighting_with_emission_ground(color, u_emissive_strength);
+    color = apply_lighting_with_emission_ground(color, emissive_strength);
 #ifdef RENDER_SHADOWS
     float light = shadowed_light_factor(v_pos_light_view_0, v_pos_light_view_1, v_depth);
 #ifdef ELEVATED_ROADS
-    color.rgb *= mix(v_road_z_offset > 0.0 ? u_ground_shadow_factor : vec3(1.0), vec3(1.0), light);
+    color.rgb *= mix(v_road_z_offset != 0.0 ? u_ground_shadow_factor : vec3(1.0), vec3(1.0), light);
 #else
     color.rgb *= mix(u_ground_shadow_factor, vec3(1.0), light);
 #endif // ELEVATED_ROADS
@@ -134,7 +162,7 @@ void main() {
     color = fog_dither(fog_apply_premultiplied(color, v_fog_pos));
 #endif
 
-    color *= (alpha * opacity);
+    color *= (alpha * opacity * u_opacity_multiplier);
 
     if (u_alpha_discard_threshold != 0.0) {
         if (color.a < u_alpha_discard_threshold) {
@@ -146,6 +174,7 @@ void main() {
 #endif
 
     glFragColor = color;
+    storeEmissiveColor(glFragColor,emissive_strength);
 
 #ifdef OVERDRAW_INSPECTOR
     glFragColor = vec4(1.0);

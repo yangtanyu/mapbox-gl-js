@@ -4,6 +4,7 @@
     "test": {
       "width": 128,
       "height": 64,
+      "spriteFormat": "raster",
       "operations": [
         ["setProjection", "globe"],
         ["setStyle", "local://mapbox-gl-styles/styles/satellite-v9.json"],
@@ -12,6 +13,10 @@
         ["setZoom", 0],
         ["wait"],
         ["setSize", 128, 1024]
+      ],
+      "tickets": ["https://mapbox.atlassian.net/browse/GLJS-2128"],
+      "skip-test": [
+        {"platform-tag-contains": "web", "reason": "bug: after setSize the globe is smaller and placed differently than in gl-native - GLJS-2128"}
       ]
     }
   },

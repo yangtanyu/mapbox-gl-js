@@ -2,9 +2,11 @@
 <html>
 <head>
     <title>Globe with Video</title>
-    <meta charset='utf-8'>
+    <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <link rel='stylesheet' href='../dist/mapbox-gl.css' />
+    <meta name="description" content="A `video` source draped over the globe with `setFog`, play/pause included.">
+    <meta name="mapbox:role" content="feature">
+    <link rel="stylesheet" href="../dist/mapbox-gl.css" />
 </head>
 <body>
 <style>
@@ -32,9 +34,9 @@
 <div id="map"></div>
 <div button id="playback">Pause</div>
 
-<script src='../dist/mapbox-gl-dev.js'></script>
-<script src='../debug/access_token_generated.js'></script>
-<script>
+<script type="module">
+import * as mapboxgl from '../dist/esm-dev/mapbox-gl.js';
+import {getAccessToken} from './access_token_generated.js';
 
 var videoStyle = {
     "version": 8,
@@ -83,6 +85,7 @@ var videoStyle = {
 };
 
 const map = new mapboxgl.Map({
+    accessToken: getAccessToken(),
     container: 'map',
     devtools: true,
     zoom: 0,

@@ -1,66 +1,74 @@
-// @ts-nocheck
 /* eslint-disable */
+// @ts-nocheck
 
 import {LRUCache} from '../../util/lru';
 
 function readTileHeader(pbf, end) {
-  return pbf.readFields(readTileHeaderTag, {
+  const obj = {
     headerLength: 0,
     x: 0,
     y: 0,
     z: 0,
     layers: []
-  }, end);
-}
-function readTileHeaderTag(tag, obj, pbf) {
-  if (tag === 1) obj.headerLength = pbf.readFixed32();else if (tag === 2) obj.x = pbf.readVarint();else if (tag === 3) obj.y = pbf.readVarint();else if (tag === 4) obj.z = pbf.readVarint();else if (tag === 5) obj.layers.push(readLayer(pbf, pbf.readVarint() + pbf.pos));
+  };
+  let field;
+  while ((field = pbf.nextField(end))) {
+    if (field === 1) obj.headerLength = pbf.readFixed32();else if (field === 2) obj.x = pbf.readVarint();else if (field === 3) obj.y = pbf.readVarint();else if (field === 4) obj.z = pbf.readVarint();else if (field === 5) obj.layers.push(readLayer(pbf, pbf.readVarint() + pbf.pos));
+  }
+  return obj;
 }
 function readFilter(pbf, end) {
-  return pbf.readFields(readFilterTag, {}, end);
-}
-function readFilterTag(tag, obj, pbf) {
-  if (tag === 1) {
-    obj.delta_filter = readFilterDelta(pbf, pbf.readVarint() + pbf.pos);
-    obj.filter = 'delta_filter';
-  } else if (tag === 2) {
-    pbf.readVarint();
-    obj.filter = 'zigzag_filter';
-  } else if (tag === 3) {
-    pbf.readVarint();
-    obj.filter = 'bitshuffle_filter';
-  } else if (tag === 4) {
-    pbf.readVarint();
-    obj.filter = 'byteshuffle_filter';
+  const obj = {};
+  let field;
+  while ((field = pbf.nextField(end))) {
+    if (field === 1) {
+      obj.delta_filter = readFilterDelta(pbf, pbf.readVarint() + pbf.pos);
+      obj.filter = 'delta_filter';
+    } else if (field === 2) {
+      pbf.readVarint();
+      obj.filter = 'zigzag_filter';
+    } else if (field === 3) {
+      pbf.readVarint();
+      obj.filter = 'bitshuffle_filter';
+    } else if (field === 4) {
+      pbf.readVarint();
+      obj.filter = 'byteshuffle_filter';
+    }
   }
+  return obj;
 }
 function readFilterDelta(pbf, end) {
-  return pbf.readFields(readFilterDeltaTag, {
+  const obj = {
     blockSize: 0
-  }, end);
-}
-function readFilterDeltaTag(tag, obj, pbf) {
-  if (tag === 1) obj.blockSize = pbf.readVarint();
+  };
+  let field;
+  while ((field = pbf.nextField(end))) {
+    if (field === 1) obj.blockSize = pbf.readVarint();
+  }
+  return obj;
 }
 function readCodec(pbf, end) {
-  return pbf.readFields(readCodecTag, {}, end);
-}
-function readCodecTag(tag, obj, pbf) {
-  if (tag === 1) {
-    pbf.readVarint();
-    obj.codec = 'gzip_data';
-  } else if (tag === 2) {
-    pbf.readVarint();
-    obj.codec = 'jpeg_image';
-  } else if (tag === 3) {
-    pbf.readVarint();
-    obj.codec = 'webp_image';
-  } else if (tag === 4) {
-    pbf.readVarint();
-    obj.codec = 'png_image';
+  const obj = {};
+  let field;
+  while ((field = pbf.nextField(end))) {
+    if (field === 1) {
+      pbf.readVarint();
+      obj.codec = 'gzip_data';
+    } else if (field === 2) {
+      pbf.readVarint();
+      obj.codec = 'jpeg_image';
+    } else if (field === 3) {
+      pbf.readVarint();
+      obj.codec = 'webp_image';
+    } else if (field === 4) {
+      pbf.readVarint();
+      obj.codec = 'png_image';
+    }
   }
+  return obj;
 }
 function readDataIndexEntry(pbf, end) {
-  return pbf.readFields(readDataIndexEntryTag, {
+  const obj = {
     firstByte: 0,
     lastByte: 0,
     filters: [],
@@ -68,12 +76,13 @@ function readDataIndexEntry(pbf, end) {
     offset: 0,
     scale: 0,
     bands: []
-  }, end);
-}
-function readDataIndexEntryTag(tag, obj, pbf) {
+  };
   let deprecated_scale = 0;
   let deprecated_offset = 0;
-  if (tag === 1) obj.firstByte = pbf.readFixed64();else if (tag === 2) obj.lastByte = pbf.readFixed64();else if (tag === 3) obj.filters.push(readFilter(pbf, pbf.readVarint() + pbf.pos));else if (tag === 4) obj.codec = readCodec(pbf, pbf.readVarint() + pbf.pos);else if (tag === 5) deprecated_offset = pbf.readFloat();else if (tag === 6) deprecated_scale = pbf.readFloat();else if (tag === 7) obj.bands.push(pbf.readString());else if (tag === 8) obj.offset = pbf.readDouble();else if (tag === 9) obj.scale = pbf.readDouble();
+  let field;
+  while ((field = pbf.nextField(end))) {
+    if (field === 1) obj.firstByte = pbf.readFixed64();else if (field === 2) obj.lastByte = pbf.readFixed64();else if (field === 3) obj.filters.push(readFilter(pbf, pbf.readVarint() + pbf.pos));else if (field === 4) obj.codec = readCodec(pbf, pbf.readVarint() + pbf.pos);else if (field === 5) deprecated_offset = pbf.readFloat();else if (field === 6) deprecated_scale = pbf.readFloat();else if (field === 7) obj.bands.push(pbf.readString());else if (field === 8) obj.offset = pbf.readDouble();else if (field === 9) obj.scale = pbf.readDouble();
+  }
 
   // Overwrite these values if they're zero. Scale can never be zero, so this could only
   // mean it's being overwritten with something that is potentially valid (or at least
@@ -85,9 +94,10 @@ function readDataIndexEntryTag(tag, obj, pbf) {
   // was upgraded to double precision.
   if (obj.offset === 0) obj.offset = deprecated_offset;
   if (obj.scale === 0) obj.scale = deprecated_scale;
+  return obj;
 }
 function readLayer(pbf, end) {
-  return pbf.readFields(readLayerTag, {
+  const obj = {
     version: 0,
     name: '',
     units: '',
@@ -95,35 +105,36 @@ function readLayer(pbf, end) {
     buffer: 0,
     pixelFormat: 0,
     dataIndex: []
-  }, end);
-}
-function readLayerTag(tag, obj, pbf) {
-  if (tag === 1) obj.version = pbf.readVarint();else if (tag === 2) obj.name = pbf.readString();else if (tag === 3) obj.units = pbf.readString();else if (tag === 4) obj.tileSize = pbf.readVarint();else if (tag === 5) obj.buffer = pbf.readVarint();else if (tag === 6) obj.pixelFormat = pbf.readVarint();else if (tag === 7) obj.dataIndex.push(readDataIndexEntry(pbf, pbf.readVarint() + pbf.pos));
+  };
+  let field;
+  while ((field = pbf.nextField(end))) {
+    if (field === 1) obj.version = pbf.readVarint();else if (field === 2) obj.name = pbf.readString();else if (field === 3) obj.units = pbf.readString();else if (field === 4) obj.tileSize = pbf.readVarint();else if (field === 5) obj.buffer = pbf.readVarint();else if (field === 6) obj.pixelFormat = pbf.readVarint();else if (field === 7) obj.dataIndex.push(readDataIndexEntry(pbf, pbf.readVarint() + pbf.pos));
+  }
+  return obj;
 }
 function readNumericData(pbf, values) {
-  pbf.readFields(readNumericDataTag, values);
-}
-function readNumericDataTag(tag, values, pbf) {
-  if (tag === 2) {
-    readUint32Values(pbf, pbf.readVarint() + pbf.pos, values);
-  } else if (tag === 3) {
-    throw new Error('Not implemented');
-  }
-}
-function readUint32Values(pbf, end, values) {
-  return pbf.readFields(readUint32ValuesTag, values, end);
-}
-function readUint32ValuesTag(tag, values, pbf) {
-  if (tag === 1) {
-    let i = 0;
-    const end = pbf.readVarint() + pbf.pos;
-    while (pbf.pos < end) {
-      values[i++] = pbf.readVarint();
+  let field;
+  while ((field = pbf.nextField())) {
+    if (field === 2) {
+      readUint32Values(pbf, pbf.readVarint() + pbf.pos, values);
+    } else if (field === 3) {
+      throw new Error('Not implemented');
     }
   }
 }
-
-/** @typedef { import("../types/types").TArrayLike } TArrayLike; */
+function readUint32Values(pbf, end, values) {
+  let field;
+  while ((field = pbf.nextField(end))) {
+    if (field === 1) {
+      let i = 0;
+      const valuesEnd = pbf.readVarint() + pbf.pos;
+      while (pbf.pos < valuesEnd) {
+        values[i++] = pbf.readVarint();
+      }
+    }
+  }
+  return values;
+}
 
 /**
  * Decode difference-encoded data using a cumulative sum operation along
@@ -163,8 +174,6 @@ function deltaDecode(data, shape) {
   return data;
 }
 
-/** @typedef { import("../types/types").TArrayLike } TArrayLike; */
-
 /**
  * Perform zigzag decoding.
  *
@@ -195,9 +204,6 @@ function zigzagDecode(data) {
   }
   return data;
 }
-
-/** @typedef { import("../types/types").TArrayLike } TArrayLike; */
-/** @typedef { import("../types/types").TPixelFormat } TPixelFormat; */
 
 /**
  * Perform bitshuffle decoding.
@@ -597,8 +603,6 @@ try {
 
 /* global Response */
 
-/** @typedef { import("./types/types").TCodec } TCodec */
-
 /** @type { { [key: string]: string } } */
 const DS_TYPES = {
   gzip_data: 'gzip'
@@ -649,18 +653,19 @@ class MRTError extends Error {
 
 const VERSION = '2.0.1';
 
-/** @typedef { import("pbf") } Pbf; */
-/** @typedef { import("./types/types").TArrayLike } TArrayLike; */
-/** @typedef { import("./types/types").TDataRange } TDataRange; */
-/** @typedef { import("./types/types").TBlockReference } TBlockReference; */
-/** @typedef { import("./types/types").TRasterLayerConfig } TRasterLayerConfig; */
-/** @typedef { import("./types/types").TBandViewRGBA } TBandViewRGBA; */
-/** @typedef { import("./types/types").TPbfRasterTileData } TPbfRasterTileData */
-/** @typedef { import("./types/types").TProcessingTask } TProcessingTask */
-/** @typedef { import("./types/types").TProcessingBatch } TProcessingBatch */
-/** @typedef { import("./types/types").TDecodingResult } TDecodingResult */
-/** @typedef { import("./types/types").TPbfDataIndexEntry } TPbfDataIndexEntry */
-/** @typedef { import("./types/types").TPixelFormat } TPixelFormat */
+/** @typedef { import("pbf").default } Pbf; */
+/** @typedef { import("./types").TCodec } TCodec */
+/** @typedef { import("./types").TArrayLike } TArrayLike; */
+/** @typedef { import("./types").TDataRange } TDataRange; */
+/** @typedef { import("./types").TBlockReference } TBlockReference; */
+/** @typedef { import("./types").TRasterLayerConfig } TRasterLayerConfig; */
+/** @typedef { import("./types").TBandViewRGBA } TBandViewRGBA; */
+/** @typedef { import("./types").TPbfRasterTileData } TPbfRasterTileData */
+/** @typedef { import("./types").TProcessingTask } TProcessingTask */
+/** @typedef { import("./types").TProcessingBatch } TProcessingBatch */
+/** @typedef { import("./types").TDecodingResult } TDecodingResult */
+/** @typedef { import("./types").TPbfDataIndexEntry } TPbfDataIndexEntry */
+/** @typedef { import("./types").TPixelFormat } TPixelFormat */
 
 const MRT_VERSION = 1;
 
@@ -682,7 +687,7 @@ const PIXEL_FORMAT_TO_CTOR = {
   uint8: Uint8Array
 };
 
-/** @type {any} */
+/** @type {Pbf} */
 let Pbf;
 class MapboxRasterTile {
   /**
@@ -693,7 +698,7 @@ class MapboxRasterTile {
     this.y = NaN;
     this.z = NaN;
 
-    /** @type { { [key: string]: RasterLayer } } */
+    /** @type { { [key: string]: MapboxRasterLayer } } */
     this.layers = {};
     this._cacheSize = cacheSize;
   }
@@ -701,7 +706,7 @@ class MapboxRasterTile {
   /**
    * Get a layer instance by name
    * @param {string} layerName - name of requested layer
-   * @return {RasterLayer} layer instance
+   * @return {MapboxRasterLayer} layer instance
    */
   getLayer(layerName) {
     const layer = this.layers[layerName];
@@ -747,9 +752,7 @@ class MapboxRasterTile {
     this.y = meta.y;
     this.z = meta.z;
     for (const layer of meta.layers) {
-      this.layers[layer.name] = new RasterLayer(layer, {
-        cacheSize: this._cacheSize
-      });
+      this.layers[layer.name] = new MapboxRasterLayer(layer, {cacheSize: this._cacheSize});
     }
     return this;
   }
@@ -797,7 +800,7 @@ class MapboxRasterTile {
     return new MRTDecodingBatch(tasks, onCancel, onComplete);
   }
 }
-class RasterLayer {
+class MapboxRasterLayer {
   /**
    * @param {object} pbf - layer configuration
    * @param {number} pbf.version - major version of MRT specification with which tile was encoded
@@ -909,12 +912,14 @@ class RasterLayer {
       default:
         throw new MRTError(`Invalid band \`${JSON.stringify(band)}\`. Expected string or integer.`);
     }
-    throw new MRTError(`Band not found: ${JSON.stringify(band)}`);
+
+    // If we reach here, the band was not found
+    return {blockIndex: -1, blockBandIndex: -1};
   }
 
   /**
    * Get the byte range of a data slice, for performing a HTTP Range fetch
-   * @param {number[]} bandList - list of slices to be covered
+   * @param {Array<number | string>} bandList - list of slices to be covered
    * @return {TDataRange} range of data
    */
   getDataRange(bandList) {
@@ -951,7 +956,7 @@ class RasterLayer {
 
   /**
    * Check if the specified band is valid
-   * @param {number} band - sequence band
+   * @param {number | string} band - sequence band
    * @return {boolean} - true if band exists in layer
    */
   hasBand(band) {
@@ -963,7 +968,7 @@ class RasterLayer {
 
   /**
    * Check if the layer has data for a given sequence band
-   * @param {number} band - sequence band
+   * @param {number | string} band - sequence band
    * @return {boolean} true if data is already available
    */
   hasDataForBand(band) {
@@ -975,7 +980,7 @@ class RasterLayer {
 
   /**
    * Get a typed array view of data
-   * @param {number} band - sequence band
+   * @param {number | string} band - sequence band
    * @return {TBandViewRGBA} view of raster layer
    */
   getBandView(band) {
@@ -983,6 +988,10 @@ class RasterLayer {
       blockIndex,
       blockBandIndex
     } = this.getBlockForBand(band);
+
+    if (blockIndex < 0) {
+        throw new MRTError(`Band not found: ${JSON.stringify(band)}`);
+    }
 
     /** @type {Uint8Array} */
     const blockData = this._decodedBlocks.get(blockIndex.toString());
@@ -1114,4 +1123,4 @@ MapboxRasterTile.performDecoding = function (buf, decodingBatch) {
   }));
 };
 
-export { MRTDecodingBatch, MRTError, MapboxRasterTile, RasterLayer, VERSION, deltaDecode };
+export { MRTDecodingBatch, MRTError, MapboxRasterTile, MapboxRasterLayer, VERSION, deltaDecode };

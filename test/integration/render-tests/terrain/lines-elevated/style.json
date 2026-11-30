@@ -4,7 +4,13 @@
     "test": {
       "height": 300,
       "width": 512,
-      "allowed": 0.0021
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPSNAT-2492"],
+      "skip-test": [
+        {"platform-tag-contains": "native", "reason": "bug: line metrics do not work with MultiLineString - MAPSNAT-2492"}
+      ],
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.0021}
+      ]
     }
   },
   "center": [-113.32694547094238, 35.93455626259847],
@@ -14,7 +20,7 @@
   "terrain": {
     "source": "rgbterrain"
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "lights": [
     {
       "type": "ambient",
@@ -168,7 +174,7 @@
       "layout": {
         "line-join": "round",
         "line-z-offset": [
-          "at",
+          "at-interpolated",
           ["*", [ "line-progress" ], 2],
           ["get", "elevation"]
         ]
@@ -185,14 +191,14 @@
       "layout": {
         "line-join": "none",
         "line-z-offset": [
-          "at",
+          "at-interpolated",
           ["*", [ "line-progress" ], 6],
           ["get", "elevation"]
         ]
       },
       "paint": {
         "line-width": 14,
-        "line-pattern": "dot"
+        "line-pattern": "border-dot-13"
       }
     }
   ]

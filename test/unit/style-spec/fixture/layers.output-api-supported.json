@@ -56,7 +56,7 @@
     "line": 83
   },
   {
-    "message": "layers[12].type: expected one of [fill, line, symbol, circle, heatmap, fill-extrusion, raster, raster-particle, hillshade, model, background, sky, slot, clip], \"invalid\" found",
+    "message": "layers[12].type: expected one of [fill, line, symbol, circle, heatmap, fill-extrusion, building, raster, raster-particle, hillshade, model, background, sky, slot, placement-group, clip], \"invalid\" found",
     "line": 90
   },
   {
@@ -64,16 +64,8 @@
     "line": 100
   },
   {
-    "message": "layers[15]: layer \"line-gradient-bad\" specifies a line-gradient, which requires a GeoJSON source with `lineMetrics` enabled.",
-    "line": 112
-  },
-  {
-    "message": "layers[16]: layer \"line-gradient-missing-lineMetrics\" specifies a line-gradient, which requires a GeoJSON source with `lineMetrics` enabled.",
+    "message": "layers[16]: layer \"line-gradient-missing-lineMetrics\" specifies a line-gradient, which requires the GeoJSON source to have `lineMetrics` enabled.",
     "line": 126
-  },
-  {
-    "message": "source.data: Unsupported property \"data\"",
-    "line": 14
   },
   {
     "message": "sources[2].type: Expected one of [vector, raster, raster-dem, raster-array, model, batched-model]",
@@ -81,14 +73,6 @@
   },
   {
     "message": "sources[2].url: Expected a valid Mapbox tileset url"
-  },
-  {
-    "message": "source.data: Unsupported property \"data\"",
-    "line": 18
-  },
-  {
-    "message": "source.lineMetrics: Unsupported property \"lineMetrics\"",
-    "line": 19
   },
   {
     "message": "sources[3].type: Expected one of [vector, raster, raster-dem, raster-array, model, batched-model]",

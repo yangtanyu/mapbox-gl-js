@@ -4,7 +4,9 @@
     "test": {
       "height": 300,
       "width": 512,
-      "allowed": 0.0021
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.0021}
+      ]
     }
   },
   "center": [-113.32694547094238, 35.93455626259847],
@@ -14,7 +16,7 @@
   "terrain": {
     "source": "rgbterrain"
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "lights": [
     {
       "type": "ambient",
@@ -170,7 +172,7 @@
       },
       "paint": {
         "line-width": ["+", 14.0, ["*", ["line-progress"], 10.0]],
-        "line-pattern": "dot"
+        "line-pattern": "border-dot-13"
       }
     }
   ]

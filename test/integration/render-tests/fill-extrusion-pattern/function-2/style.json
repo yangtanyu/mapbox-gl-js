@@ -2,8 +2,12 @@
   "version": 8,
   "metadata": {
     "test": {
-      "allowed": 0.0007,
-      "height": 256
+      
+      "height": 256,
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.0007}
+      ],
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPSNAT-4283"]
     }
   },
   "sources": {
@@ -83,7 +87,7 @@
       }
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "pitch": 60,
   "zoom": 19,
   "layers": [
@@ -96,11 +100,11 @@
           "stops": [
             [
               18,
-              "generic_icon"
+              "information"
             ],
             [
               19,
-              "generic_metro"
+              "car"
             ]
           ],
           "type": "interval"

@@ -1,7 +1,7 @@
 import {Uniform1f, Uniform2f, Uniform3f, UniformMatrix2f, UniformMatrix4f} from '../uniform_binding';
 import {CanonicalTileID} from '../../source/tile_id';
 import browser from '../../util/browser';
-import {mat4} from 'gl-matrix';
+import {mat4, type mat2} from 'gl-matrix';
 import {globeToMercatorTransition, globePixelsToTileUnits} from '../../geo/projection/globe_util';
 import EXTENT from '../../style-spec/data/extent';
 
@@ -53,7 +53,7 @@ const circleUniformValues = (
     const transform = painter.transform;
     const isGlobe = transform.projection.name === 'globe';
 
-    let extrudeScale;
+    let extrudeScale: Float32Array | mat2;
     if (layer.paint.get('circle-pitch-alignment') === 'map') {
         if (isGlobe) {
             const s = globePixelsToTileUnits(transform.zoom, coord.canonical) * transform._pixelsPerMercatorPixel;
@@ -93,14 +93,14 @@ const circleUniformValues = (
         values['u_zoom_transition'] = globeToMercatorTransition(transform.zoom);
         const x = mercatorCenter[0] * EXTENT;
         const y = mercatorCenter[1] * EXTENT;
-        values['u_up_dir'] = (transform.projection.upVector(new CanonicalTileID(0, 0, 0), x, y) as any);
+        values['u_up_dir'] = transform.projection.upVector(new CanonicalTileID(0, 0, 0), x, y);
     }
 
     return values;
 };
 
 const circleDefinesValues = (layer: CircleStyleLayer): CircleDefinesType[] => {
-    const values = [];
+    const values: CircleDefinesType[] = [];
     if (layer.paint.get('circle-pitch-alignment') === 'map') values.push('PITCH_WITH_MAP');
     if (layer.paint.get('circle-pitch-scale') === 'map') values.push('SCALE_WITH_MAP');
 

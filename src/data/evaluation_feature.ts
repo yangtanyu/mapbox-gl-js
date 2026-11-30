@@ -5,12 +5,15 @@ import type {VectorTileFeature} from '@mapbox/vector-tile';
 
 export type EvaluationFeature = {
     readonly type: 0 | 1 | 2 | 3 | 'Unknown' | 'Point' | 'LineString' | 'Polygon';
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     readonly id?: any;
     properties: {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         [_: string]: any;
     };
     readonly patterns?: {
-        [_: string]: string;
+        // Array<[primaryId, secondaryIs]>
+        [_: string]: string[];
     };
     geometry: Array<Array<Point>>;
 };
@@ -18,6 +21,9 @@ export type EvaluationFeature = {
 /**
  * Construct a new feature based on a VectorTileFeature for expression evaluation, the geometry of which
  * will be loaded based on necessity.
+ *
+ * The geometry is left unreprojected: `within`, the only filter that needs it, evaluates in
+ * Mercator tile space. Use `loadRenderGeometry` to obtain the geometry to render with.
  * @param {VectorTileFeature} feature
  * @param {boolean} needGeometry
  * @private

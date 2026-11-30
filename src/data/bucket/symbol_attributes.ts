@@ -21,9 +21,24 @@ export const placementOpacityAttributes: StructArrayLayout = createLayout([
     {name: 'a_fade_opacity', components: 1, type: 'Uint32'}
 ], 4);
 
+// x: fade reference time in milliseconds
+// y: fade state - bit 0 target, bit 1 settled.
+export const placementFadeAttributes: StructArrayLayout = createLayout([
+    {name: 'a_fade_ref_time', components: 2, type: 'Int32'}
+], 4);
+
 export const zOffsetAttributes: StructArrayLayout = createLayout([
     {name: 'a_auto_z_offset', components: 1, type: 'Float32'}
 ], 4);
+
+export const featureIdAttributes: StructArrayLayout = createLayout([
+    {name: 'a_feature_index', components: 1, type: 'Float32'}
+], 4);
+
+export const orientationAttributes: StructArrayLayout = createLayout([
+    {name: 'a_x_axis', components: 3, type: 'Float32'},
+    {name: 'a_y_axis', components: 3, type: 'Float32'}
+]);
 
 export const iconTransitioningAttributes: StructArrayLayout = createLayout([
     {name: 'a_texb', components: 2, type: 'Uint16'}
@@ -76,6 +91,13 @@ export const collisionCircleLayout: StructArrayLayout = createLayout([ // used t
     {name: 'a_pos_2f',     components: 2, type: 'Float32'},
     {name: 'a_radius',     components: 1, type: 'Float32'},
     {name: 'a_flags',      components: 2, type: 'Int16'}
+], 4);
+
+export const placementDebugLayout: StructArrayLayout = createLayout([
+    {name: 'a_pos_2f',            components: 2, type: 'Float32'},
+    {name: 'a_size',              components: 2, type: 'Float32'},
+    {name: 'a_collision_padding', components: 1, type: 'Float32'},
+    {name: 'a_flags',             components: 2, type: 'Int16'}
 ], 4);
 
 export const quadTriangle: StructArrayLayout = createLayout([
@@ -138,6 +160,7 @@ export const symbolInstance: StructArrayLayout = createLayout([
     {type: 'Float32', name: 'collisionCircleDiameter'},
     {type: 'Float32', name: 'zOffset'},
     {type: 'Uint8', name: 'hasIconTextFit'},
+    {type: 'Uint16', name: 'elevationFeatureIndex'},
 ]);
 
 export const glyphOffset: StructArrayLayout = createLayout([

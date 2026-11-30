@@ -1,20 +1,7 @@
-/* global globalThis */
+import WorkerClass from '../../src/util/worker_class';
 
-// Load Error Handling
-// https://vitejs.dev/guide/build#load-error-handling
-window.addEventListener('vite:preloadError', (event) => {
-    console.log('vite:preloadError', event);
-    window.location.reload();
-});
-
-import mapboxgl from '../../src/index';
-
-if (!globalThis.defined) {
-    mapboxgl.workerParams = {
-        type: 'module'
-    };
-
-    mapboxgl.workerUrl = '/src/source/worker.ts';
-
-    globalThis.defined = true;
+if (!WorkerClass.workerUrl) {
+    // Internal, test-only: load the untranspiled worker source as an ES module.
+    WorkerClass.workerParams = {type: 'module'};
+    WorkerClass.workerUrl = '/src/source/worker.ts';
 }

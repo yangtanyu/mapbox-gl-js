@@ -2,9 +2,12 @@
   "version": 8,
   "metadata": {
     "test": {
+      "image-threshold": [
+        {"platform-tag-contains": "web", "threshold": 0.0004}
+      ],
       "width": 200,
       "height": 200,
-      "allowed": 0.003
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPS3D-1544"]
     }
   },
   "zoom": 3,
@@ -55,7 +58,7 @@
       "lineMetrics": true
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "layers": [
     {
       "id": "line0",
@@ -94,7 +97,7 @@
       },
       "paint": {
         "line-width": 13,
-        "line-pattern": "generic_metro",
+        "line-pattern": "car",
         "line-trim-offset": [0.0, 0.4]
       }
     },
@@ -107,7 +110,7 @@
       },
       "paint": {
         "line-width": 13,
-        "line-pattern": "generic_icon",
+        "line-pattern": "information",
         "line-trim-offset": [0.4, 1.0]
       }
     }

@@ -2,158 +2,108 @@ import Actor from '../util/actor';
 import StyleLayerIndex from '../style/style_layer_index';
 import VectorTileWorkerSource from './vector_tile_worker_source';
 import RasterDEMTileWorkerSource from './raster_dem_tile_worker_source';
-import RasterArrayTileWorkerSource from './raster_array_tile_worker_source';
 import GeoJSONWorkerSource from './geojson_worker_source';
-import Tiled3dModelWorkerSource from '../../3d-style/source/tiled_3d_model_worker_source';
-import assert from 'assert';
-import {plugin as globalRTLTextPlugin} from './rtl_text_plugin';
+import * as Standard from '../../modules/standard_worker';
+import * as RasterArrayWorker from '../../modules/raster_array_worker';
+import assert from '../style-spec/util/assert';
 import {enforceCacheSizeLimit} from '../util/tile_request_cache';
+// `LRUCache` is used eagerly on the main thread but only lazily on the worker (via the MRT
+// decoder), which puts it in its own tiny chunk. Referencing it from the worker entry folds
+// it into the shared chunk both entries already load.
+import '../util/lru';
 import {PerformanceUtils} from '../util/performance';
 import {Event} from '../util/evented';
 import {getProjection} from '../geo/projection/index';
-import {ImageRasterizer} from '../render/image_rasterizer';
+import {isWorker} from '../util/util';
+import config from '../util/config';
+import {loadTileProvider} from './tile_provider';
+import {LocalGlyphRasterizer} from '../render/local_glyph_rasterizer';
+import offscreenCanvasSupported from '../util/offscreen_canvas_supported';
 
-import type {ImageIdWithOptions} from '../style-spec/expression/types/image_id_with_options';
-import type {
-    WorkerSource,
-    WorkerTileParameters,
-    WorkerDEMTileParameters,
-    WorkerTileCallback,
-    WorkerDEMTileCallback,
-    TileParameters,
-    WorkerRasterArrayTileParameters,
-    WorkerRasterArrayTileCallback,
-    WorkerSourceConstructor,
-    WorkerImageRaserizeCallback
-} from './worker_source';
-import type {Callback} from '../types/callback';
-import type {LayerSpecification, ProjectionSpecification} from '../style-spec/types';
-import type {ConfigOptions} from '../style/properties';
-import type {RtlTextPlugin, PluginState} from './rtl_text_plugin';
 import type Projection from '../geo/projection/projection';
-import type {RGBAImage} from '../util/image';
-import type {StyleImage} from '../style/style_image';
+import type {ImageId} from '../style-spec/expression/types/image_id';
+import type {MainInbox, WorkerInbox} from '../util/actor_messages';
+import type RasterArrayTileWorkerSource from './raster_array_tile_worker_source';
+import type {WorkerSourceType, WorkerSource, WorkerSourceConstructor, WorkerSourceRequest} from './worker_source';
+import type {TileProvider} from './tile_provider';
+import type {StyleModelMap} from '../style/style_mode';
+
+/**
+ * Generic type for grouping items by mapId and style scope.
+ */
+type WorkerScopeRegistry<T> = Record<string, Record<string, T>>;
+
+/**
+ * WorkerSources grouped by mapId, style scope, sourceType, and sourceId.
+ */
+type WorkerSourceRegistry = WorkerScopeRegistry<Record<string, Record<string, WorkerSource>>>;
 
 /**
  * @private
  */
 export default class MapWorker {
     self: Worker;
-    actor: Actor;
-    layerIndexes: {
-        [mapId: string]: {
-            [scope: string]: StyleLayerIndex;
-        };
-    };
-    availableImages: {
-        [mapId: string]: {
-            [scope: string]: Array<string>;
-        };
-    };
-    workerSourceTypes: {
-        [_: string]: WorkerSourceConstructor;
-    };
-    workerSources: {
-        [mapId: string]: {
-            [scope: string]: {
-                [sourceType: string]: {
-                    [sourceId: string]: WorkerSource;
-                };
-            };
-        };
-    };
-    demWorkerSources: {
-        [mapId: string]: {
-            [scope: string]: {
-                [sourceId: string]: RasterDEMTileWorkerSource;
-            };
-        };
-    };
-    rasterArrayWorkerSource: RasterArrayTileWorkerSource | null | undefined;
-    projections: {
-        [_: string]: Projection;
-    };
+    actor: Actor<MainInbox>;
+    layerIndexes: WorkerScopeRegistry<StyleLayerIndex>;
+    availableImages: WorkerScopeRegistry<ImageId[]>;
+    availableModels: WorkerScopeRegistry<StyleModelMap>;
+    workerSourceTypes: Partial<Record<WorkerSourceType, WorkerSourceConstructor>>;
+    workerSources: WorkerSourceRegistry;
+    projections: Record<string, Projection>;
     defaultProjection: Projection;
-    isSpriteLoaded: {
-        [mapId: string]: {
-            [scope: string]: boolean;
-        };
-    };
+    isSpriteLoaded: WorkerScopeRegistry<boolean>;
     referrer: string | null | undefined;
-    dracoUrl: string | null | undefined;
     brightness: number | null | undefined;
-    imageRasterizer: ImageRasterizer;
+    maxUniformBlockSizeDwords: number | null | undefined;
+    worldview: string | undefined;
+    localGlyphs: Record<number, LocalGlyphRasterizer>;
 
     constructor(self: Worker) {
         PerformanceUtils.measure('workerEvaluateScript');
         this.self = self;
-        this.actor = new Actor(self, this as unknown as Worker);
+        this.actor = new Actor<MainInbox>(self, this);
 
         this.layerIndexes = {};
         this.availableImages = {};
+        this.availableModels = {};
         this.isSpriteLoaded = {};
-        this.imageRasterizer = new ImageRasterizer();
+        this.localGlyphs = {};
 
         this.projections = {};
         this.defaultProjection = getProjection({name: 'mercator'});
 
         this.workerSourceTypes = {
-            vector: VectorTileWorkerSource,
-            geojson: GeoJSONWorkerSource,
-            'batched-model': Tiled3dModelWorkerSource
+            'vector': VectorTileWorkerSource,
+            'geojson': GeoJSONWorkerSource,
+            'raster-dem': RasterDEMTileWorkerSource,
+            // 'raster-array' and 'batched-model' are registered lazily on first `loadTile`
+            // (see below): the raster-array worker source drags in the MRT decoder, and the
+            // 'batched-model' worker source lives in the Standard module.
         };
 
         // [mapId][scope][sourceType][sourceName] => worker source instance
         this.workerSources = {};
-        this.demWorkerSources = {};
-
-        this.self.registerWorkerSource = (name: string, WorkerSource: WorkerSourceConstructor) => {
-            if (this.workerSourceTypes[name]) {
-                throw new Error(`Worker source with name "${name}" already registered.`);
-            }
-            this.workerSourceTypes[name] = WorkerSource;
-        };
-
-        // This is invoked by the RTL text plugin when the download via the `importScripts` call has finished, and the code has been parsed.
-        this.self.registerRTLTextPlugin = (rtlTextPlugin: RtlTextPlugin) => {
-            if (globalRTLTextPlugin.isParsed()) {
-                throw new Error('RTL text plugin already registered.');
-            }
-            globalRTLTextPlugin['applyArabicShaping'] = rtlTextPlugin.applyArabicShaping;
-            globalRTLTextPlugin['processBidirectionalText'] = rtlTextPlugin.processBidirectionalText;
-            globalRTLTextPlugin['processStyledBidirectionalText'] = rtlTextPlugin.processStyledBidirectionalText;
-        };
     }
 
-    clearCaches(mapId: string, unused: unknown, callback: WorkerTileCallback) {
+    clearCaches(mapId: number, _params: WorkerInbox['clearCaches']['params']) {
         delete this.layerIndexes[mapId];
         delete this.availableImages[mapId];
+        delete this.availableModels[mapId];
         delete this.workerSources[mapId];
-        delete this.demWorkerSources[mapId];
-        delete this.rasterArrayWorkerSource;
-        callback();
+        delete this.isSpriteLoaded[mapId];
+        delete this.localGlyphs[mapId];
     }
 
-    checkIfReady(mapID: string, unused: unknown, callback: WorkerTileCallback) {
+    checkIfReady(_mapId: number, _params: WorkerInbox['checkIfReady']['params']) {
         // noop, used to check if a worker is fully set up and ready to receive messages
-        callback();
     }
 
-    setReferrer(mapID: string, referrer: string) {
-        this.referrer = referrer;
-    }
-
-    spriteLoaded(mapId: string, {
-        scope,
-        isLoaded,
-    }: {
-        scope: string;
-        isLoaded: boolean;
-    }) {
+    spriteLoaded(mapId: number, params: WorkerInbox['spriteLoaded']['params']) {
+        const {scope} = params;
         if (!this.isSpriteLoaded[mapId])
             this.isSpriteLoaded[mapId] = {};
 
-        this.isSpriteLoaded[mapId][scope] = isLoaded;
+        this.isSpriteLoaded[mapId][scope] = true;
 
         if (!this.workerSources[mapId] || !this.workerSources[mapId][scope]) {
             return;
@@ -164,172 +114,207 @@ export default class MapWorker {
             for (const source in ws) {
                 const workerSource = ws[source];
                 if (workerSource instanceof VectorTileWorkerSource) {
-                    workerSource.isSpriteLoaded = isLoaded;
+                    workerSource.isSpriteLoaded = true;
                     workerSource.fire(new Event('isSpriteLoaded'));
                 }
             }
         }
     }
 
-    setImages(mapId: string, {
-        scope,
-        images,
-    }: {
-        scope: string;
-        images: Array<string>;
-    }, callback: WorkerTileCallback) {
+    setImages(mapId: number, params: WorkerInbox['setImages']['params']) {
         if (!this.availableImages[mapId]) {
             this.availableImages[mapId] = {};
         }
 
+        const {scope, images} = params;
         this.availableImages[mapId][scope] = images;
 
+        if (params.isSpriteLoaded) {
+            this.spriteLoaded(mapId, {scope});
+        }
+
         if (!this.workerSources[mapId] || !this.workerSources[mapId][scope]) {
-            callback();
             return;
         }
 
         for (const workerSource in this.workerSources[mapId][scope]) {
             const ws = this.workerSources[mapId][scope][workerSource];
             for (const source in ws) {
-                ws[source].availableImages = images;
+                ws[source]!.availableImages = images;
             }
         }
-
-        callback();
     }
 
-    setProjection(mapId: string, config: ProjectionSpecification) {
-        this.projections[mapId] = getProjection(config);
-    }
+    setModels(mapId: number, {scope, models}: WorkerInbox['setModels']['params']) {
+        if (!this.availableModels[mapId]) {
+            this.availableModels[mapId] = {};
+        }
 
-    setBrightness(mapId: string, brightness: number | null | undefined, callback: WorkerTileCallback) {
-        this.brightness = brightness;
-        callback();
-    }
+        this.availableModels[mapId][scope] = models;
 
-    setLayers(mapId: string, params: {
-        layers: Array<LayerSpecification>;
-        scope: string;
-        options: ConfigOptions;
-    }, callback: WorkerTileCallback) {
-        this.getLayerIndex(mapId, params.scope).replace(params.layers, params.options);
-        callback();
-    }
-
-    updateLayers(mapId: string, params: {
-        layers: Array<LayerSpecification>;
-        scope: string;
-        removedIds: Array<string>;
-        options: ConfigOptions;
-    }, callback: WorkerTileCallback) {
-        this.getLayerIndex(mapId, params.scope).update(params.layers, params.removedIds, params.options);
-        callback();
-    }
-
-    loadTile(mapId: string, params: WorkerTileParameters & {
-        type: string;
-    }, callback: WorkerTileCallback) {
-        assert(params.type);
-        params.projection = this.projections[mapId] || this.defaultProjection;
-        this.getWorkerSource(mapId, params.type, params.source, params.scope).loadTile(params, callback);
-    }
-
-    loadDEMTile(mapId: string, params: WorkerDEMTileParameters, callback: WorkerDEMTileCallback) {
-        this.getDEMWorkerSource(mapId, params.source, params.scope).loadTile(params, callback);
-    }
-
-    decodeRasterArray(mapId: string, params: WorkerRasterArrayTileParameters, callback: WorkerRasterArrayTileCallback) {
-        this.getRasterArrayWorkerSource().decodeRasterArray(params, callback);
-    }
-
-    reloadTile(mapId: string, params: WorkerTileParameters & {
-        type: string;
-    }, callback: WorkerTileCallback) {
-        assert(params.type);
-        params.projection = this.projections[mapId] || this.defaultProjection;
-        this.getWorkerSource(mapId, params.type, params.source, params.scope).reloadTile(params, callback);
-    }
-
-    abortTile(mapId: string, params: TileParameters & {
-        type: string;
-    }, callback: WorkerTileCallback) {
-        assert(params.type);
-        this.getWorkerSource(mapId, params.type, params.source, params.scope).abortTile(params, callback);
-    }
-
-    removeTile(mapId: string, params: TileParameters & {
-        type: string;
-    }, callback: WorkerTileCallback) {
-        assert(params.type);
-        this.getWorkerSource(mapId, params.type, params.source, params.scope).removeTile(params, callback);
-    }
-
-    removeSource(mapId: string, params: {
-        source: string;
-        scope: string;
-        type: string;
-    }, callback: WorkerTileCallback) {
-        assert(params.type);
-        assert(params.scope);
-        assert(params.source);
-
-        if (!this.workerSources[mapId] ||
-            !this.workerSources[mapId][params.scope] ||
-            !this.workerSources[mapId][params.scope][params.type] ||
-            !this.workerSources[mapId][params.scope][params.type][params.source]) {
+        if (!this.workerSources[mapId] || !this.workerSources[mapId][scope]) {
             return;
         }
 
-        const worker = this.workerSources[mapId][params.scope][params.type][params.source];
-        delete this.workerSources[mapId][params.scope][params.type][params.source];
+        for (const workerSource in this.workerSources[mapId][scope]) {
+            const ws = this.workerSources[mapId][scope][workerSource];
+            for (const source in ws) {
+                ws[source]!.availableModels = models;
+            }
+        }
+    }
 
-        if (worker.removeSource !== undefined) {
-            worker.removeSource(params, callback);
-        } else {
-            callback();
+    setProjection(mapId: number, config: WorkerInbox['setProjection']['params']) {
+        this.projections[mapId] = getProjection(config);
+    }
+
+    setGlobalParams(mapId: number, params: WorkerInbox['setGlobalParams']['params']) {
+        this.referrer = params.referrer;
+        Object.assign(config, params.config);
+
+        if (params.contextOptions) {
+            this.maxUniformBlockSizeDwords = params.contextOptions.maxUniformBlockSizeDwords;
+        }
+
+        if (params.localGlyphs && offscreenCanvasSupported()) {
+            this.localGlyphs[mapId] = new LocalGlyphRasterizer(params.localGlyphs);
+        }
+    }
+
+    upsertRenderParams(mapId: number, params: WorkerInbox['upsertRenderParams']['params']) {
+        if (params.brightness !== undefined) {
+            this.brightness = params.brightness;
+        }
+        if (params.worldview !== undefined) {
+            this.worldview = params.worldview;
+        }
+    }
+
+    setLayers(mapId: number, params: WorkerInbox['setLayers']['params']) {
+        this.getLayerIndex(mapId, params.scope).replace(params.layers, params.options);
+    }
+
+    updateLayers(mapId: number, params: WorkerInbox['updateLayers']['params']) {
+        this.getLayerIndex(mapId, params.scope).update(params.layers, params.removedIds, params.options);
+    }
+
+    async loadTile(mapId: number, params: WorkerInbox['loadTile']['params']): Promise<WorkerInbox['loadTile']['result']> {
+        assert(params.type);
+        params.projection = this.projections[mapId] || this.defaultProjection;
+        // The `batched-model` worker source lives in the lazily-loaded Standard module; make
+        // sure it's registered before the first tile of such a source is parsed. `loadTile`
+        // is already async, so an await-gate here mirrors the main-thread `worker_tile` gate.
+        if (params.type === 'batched-model' && !this.workerSourceTypes['batched-model']) {
+            await Standard.prepareStandard();
+            if (!Standard.Tiled3dModelWorkerSource) {
+                throw new Error('Could not load Standard module for "batched-model" source.');
+            }
+            this.workerSourceTypes['batched-model'] = Standard.Tiled3dModelWorkerSource;
+        }
+        if (params.type === 'raster-array') {
+            await this.ensureRasterArrayWorkerSource();
+        }
+        return this.getWorkerSource(mapId, params).loadTile(params);
+    }
+
+    // Preload gate broadcast by the main-thread `RasterArrayTileSource` before any band fetch
+    // (see `ensureRasterArraySource` in actor_messages for why it must precede `decodeRasterArray`).
+    async ensureRasterArraySource(_mapId: number, _params: WorkerInbox['ensureRasterArraySource']['params']): Promise<void> {
+        await this.ensureRasterArrayWorkerSource();
+    }
+
+    // Loads the raster-array worker source (and, transitively, the MRT decoder) on demand,
+    // keeping it out of the always-loaded worker bundle. Idempotent and safe to call
+    // concurrently — `import()` is module-cached.
+    async ensureRasterArrayWorkerSource(): Promise<void> {
+        if (this.workerSourceTypes['raster-array']) return;
+        await RasterArrayWorker.prepareRasterArray();
+        if (!RasterArrayWorker.RasterArrayTileWorkerSource) {
+            throw new Error('Could not load raster-array module for "raster-array" source.');
+        }
+        this.workerSourceTypes['raster-array'] = RasterArrayWorker.RasterArrayTileWorkerSource;
+    }
+
+    async decodeRasterArray(mapId: number, params: WorkerInbox['decodeRasterArray']['params']): Promise<WorkerInbox['decodeRasterArray']['result']> {
+        await this.ensureRasterArrayWorkerSource();
+        return (this.getWorkerSource(mapId, params) as RasterArrayTileWorkerSource).decodeRasterArray(params);
+    }
+
+    reloadTile(mapId: number, params: WorkerInbox['reloadTile']['params']): Promise<WorkerInbox['reloadTile']['result']> {
+        assert(params.type);
+        // No lazy gate needed for 'batched-model': a reload implies the tile was previously
+        // loaded in this worker's lifetime, so the Standard module is already registered.
+        params.projection = this.projections[mapId] || this.defaultProjection;
+        return this.getWorkerSource(mapId, params).reloadTile(params);
+    }
+
+    abortTile(mapId: number, params: WorkerInbox['abortTile']['params']): Promise<void> | void {
+        assert(params.type);
+        // Look up an existing worker source rather than creating one: a source whose
+        // type is registered lazily (e.g. 'batched-model' from the Standard module) may
+        // not exist yet when a tile is aborted before its `loadTile` runs. No instance
+        // means no in-flight tile to abort.
+        const workerSource = this.getExistingWorkerSource(mapId, params);
+        return workerSource ? workerSource.abortTile(params) : undefined;
+    }
+
+    removeTile(mapId: number, params: WorkerInbox['removeTile']['params']): Promise<void> | void {
+        assert(params.type);
+        // As with `abortTile`, only act on an already-created worker source.
+        const workerSource = this.getExistingWorkerSource(mapId, params);
+        return workerSource ? workerSource.removeTile(params) : undefined;
+    }
+
+    getExistingWorkerSource(mapId: number, params: WorkerSourceRequest): WorkerSource | undefined {
+        const {type, source, scope} = params;
+        const forMap = this.workerSources[mapId];
+        if (!forMap || !forMap[scope] || !forMap[scope][type]) return undefined;
+        return forMap[scope][type][source];
+    }
+
+    async removeSource(mapId: number, params: WorkerInbox['removeSource']['params']): Promise<void> {
+        const {type, source, scope} = params;
+        assert(type);
+        // The root style's scope is the empty string, so only `undefined` is a bad value.
+        assert(scope !== undefined);
+        assert(source);
+
+        const forType = this.workerSources[mapId] && this.workerSources[mapId][scope] && this.workerSources[mapId][scope][type];
+        // Source types with no worker implementation ('raster', 'image', 'custom', …) have no entry.
+        const workerSource = forType && forType[source];
+        if (!workerSource) return;
+
+        delete forType[source];
+
+        if (workerSource.removeSource) {
+            await workerSource.removeSource({source});
         }
     }
 
     /**
-     * Load a {@link WorkerSource} script at params.url.  The script is run
-     * (using importScripts) with `registerWorkerSource` in scope, which is a
-     * function taking `(name, workerSourceObject)`.
-     *  @private
+     * Imports a tile provider module, creates an instance,
+     * pre-creates the WorkerSource, and optionally loads TileJSON.
+     * Called via broadcast from the main thread.
+     * @private
      */
-    loadWorkerSource(map: string, params: {url: string}, callback: Callback<undefined>) {
-        try {
-            this.self.importScripts(params.url);
-            callback();
-        } catch (e) {
-            callback(e.toString());
+    async loadTileProvider(mapId: number, params: WorkerInbox['loadTileProvider']['params']): Promise<WorkerInbox['loadTileProvider']['result']> {
+        const ProviderClass = await loadTileProvider(params.name, params.url);
+        const tileProvider = new ProviderClass(params.options);
+
+        this.getWorkerSource(mapId, {
+            type: params.type,
+            source: params.source,
+            scope: params.scope,
+        }, tileProvider);
+
+        if (tileProvider.load && params.request) {
+            return tileProvider.load({request: params.request});
         }
+
+        return null;
     }
 
-    syncRTLPluginState(map: string, state: PluginState, callback: Callback<boolean>) {
-        try {
-            globalRTLTextPlugin.setState(state);
-            const pluginURL = globalRTLTextPlugin.getPluginURL();
-            if (
-                globalRTLTextPlugin.isLoaded() &&
-                !globalRTLTextPlugin.isParsed() &&
-                pluginURL != null // Not possible when `isLoaded` is true, but keeps flow happy
-            ) {
-                this.self.importScripts(pluginURL);
-                const complete = globalRTLTextPlugin.isParsed();
-                const error = complete ? undefined : new Error(`RTL Text Plugin failed to import scripts from ${pluginURL}`);
-                callback(error, complete);
-            }
-        } catch (e: any) {
-            callback(e.toString());
-        }
-    }
-
-    setDracoUrl(map: string, dracoUrl: string) {
-        this.dracoUrl = dracoUrl;
-    }
-
-    getAvailableImages(mapId: string, scope: string): Array<string> {
+    getAvailableImages(mapId: number, scope: string): ImageId[] {
         if (!this.availableImages[mapId]) {
             this.availableImages[mapId] = {};
         }
@@ -343,7 +328,21 @@ export default class MapWorker {
         return availableImages;
     }
 
-    getLayerIndex(mapId: string, scope: string): StyleLayerIndex {
+    getAvailableModels(mapId: number, scope: string): StyleModelMap {
+        if (!this.availableModels[mapId]) {
+            this.availableModels[mapId] = {};
+        }
+
+        let availableModels = this.availableModels[mapId][scope];
+
+        if (!availableModels) {
+            availableModels = {};
+        }
+
+        return availableModels;
+    }
+
+    getLayerIndex(mapId: number, scope: string): StyleLayerIndex {
         if (!this.layerIndexes[mapId]) {
             this.layerIndexes[mapId] = {};
         }
@@ -358,91 +357,58 @@ export default class MapWorker {
         return layerIndex;
     }
 
-    getWorkerSource(mapId: string, type: string, source: string, scope: string): WorkerSource {
-        if (!this.workerSources[mapId])
-            this.workerSources[mapId] = {};
-        if (!this.workerSources[mapId][scope])
-            this.workerSources[mapId][scope] = {};
-        if (!this.workerSources[mapId][scope][type])
-            this.workerSources[mapId][scope][type] = {};
+    getWorkerSource(mapId: number, params: WorkerSourceRequest, tileProvider?: TileProvider<ArrayBuffer | ImageBitmap>): WorkerSource {
+        const {type, source, scope} = params;
+        const workerSources = this.workerSources;
+
+        if (!workerSources[mapId])
+            workerSources[mapId] = {};
+        if (!workerSources[mapId][scope])
+            workerSources[mapId][scope] = {};
+        if (!workerSources[mapId][scope][type])
+            workerSources[mapId][scope][type] = {};
+
         if (!this.isSpriteLoaded[mapId])
             this.isSpriteLoaded[mapId] = {};
 
-        if (!this.workerSources[mapId][scope][type][source]) {
-            // use a wrapped actor so that we can attach a target mapId param
-            // to any messages invoked by the WorkerSource
-            const actor = {
-                send: (type: string, data: unknown, callback: any, _: any, mustQueue: boolean, metadata: any) => {
-                    this.actor.send(type, data, callback, mapId, mustQueue, metadata);
-                },
-                scheduler: this.actor.scheduler
-            } as Actor;
+        if (!this.getExistingWorkerSource(mapId, params)) {
+            // One worker actor serves many maps; bind the owning mapId so the
+            // WorkerSource's replies route back to the right map.
+            const actor = this.actor.getWorkerSourceActor(mapId);
 
-            this.workerSources[mapId][scope][type][source] = new this.workerSourceTypes[type](
+            const WorkerSourceConstructor = this.workerSourceTypes[type];
+            if (!WorkerSourceConstructor) {
+                throw new Error(`Unknown worker source type "${type}".`);
+            }
+
+            workerSources[mapId][scope][type][source] = new WorkerSourceConstructor({
                 actor,
-                this.getLayerIndex(mapId, scope),
-                this.getAvailableImages(mapId, scope),
-                this.isSpriteLoaded[mapId][scope],
-                undefined,
-                this.brightness
-            );
+                layerIndex: this.getLayerIndex(mapId, scope),
+                availableImages: this.getAvailableImages(mapId, scope),
+                availableModels: this.getAvailableModels(mapId, scope),
+                isSpriteLoaded: this.isSpriteLoaded[mapId][scope]!,
+                tileProvider,
+                brightness: this.brightness!,
+                worldview: this.worldview,
+                maxUniformBlockSizeDwords: this.maxUniformBlockSizeDwords!,
+                localGlyphs: this.localGlyphs[mapId],
+            });
+        } else if (tileProvider) {
+            // Reload (e.g. setUrl/setTiles) re-broadcasts loadTileProvider with
+            // a fresh provider instance; update the existing worker source so it
+            // doesn't keep using the stale provider with stale options.
+            workerSources[mapId][scope][type][source]!.tileProvider = tileProvider;
         }
 
-        return this.workerSources[mapId][scope][type][source];
+        return workerSources[mapId][scope][type][source]!;
     }
 
-    rasterizeImages(mapId: string, input: {imageTasks: {[_: string]:  {image: StyleImage, imageIdWithOptions: ImageIdWithOptions}}, scope: string}, callback: WorkerImageRaserizeCallback) {
-        const {imageTasks, scope} = input;
-        const images: {[key: string]: RGBAImage} = {};
-        for (const id in imageTasks) {
-            const {image, imageIdWithOptions} = imageTasks[id];
-            images[id] = this.imageRasterizer.rasterize(imageIdWithOptions, image, scope, mapId);
-        }
-        callback(undefined, images);
-    }
-
-    removeRasterizedImages(mapId: string, input: {imageIds: Array<string>, scope: string}, callback: WorkerTileCallback) {
-        const {imageIds, scope} = input;
-        this.imageRasterizer.removeImagesFromCacheByIds(imageIds, scope, mapId);
-        callback();
-    }
-
-    getDEMWorkerSource(mapId: string, source: string, scope: string): RasterDEMTileWorkerSource {
-        if (!this.demWorkerSources[mapId])
-            this.demWorkerSources[mapId] = {};
-
-        if (!this.demWorkerSources[mapId][scope])
-            this.demWorkerSources[mapId][scope] = {};
-
-        if (!this.demWorkerSources[mapId][scope][source]) {
-            this.demWorkerSources[mapId][scope][source] = new RasterDEMTileWorkerSource();
-        }
-
-        return this.demWorkerSources[mapId][scope][source];
-    }
-
-    getRasterArrayWorkerSource(): RasterArrayTileWorkerSource {
-        if (!this.rasterArrayWorkerSource) {
-            this.rasterArrayWorkerSource = new RasterArrayTileWorkerSource();
-        }
-
-        return this.rasterArrayWorkerSource;
-    }
-
-    enforceCacheSizeLimit(mapId: string, limit: number) {
+    enforceCacheSizeLimit(_mapId: number, limit: WorkerInbox['enforceCacheSizeLimit']['params']) {
         enforceCacheSizeLimit(limit);
     }
 
-    getWorkerPerformanceMetrics(mapId: string, params: any, callback: (error?: Error, result?: any) => void) {
-        callback(undefined, PerformanceUtils.getWorkerPerformanceMetrics());
-    }
 }
 
-// @ts-expect-error - TS2304
-if (typeof WorkerGlobalScope !== 'undefined' &&
-    typeof self !== 'undefined' &&
-    // @ts-expect-error - TS2304
-    self instanceof WorkerGlobalScope) {
-    // @ts-expect-error - TS2551 - Property 'worker' does not exist on type 'Window & typeof globalThis'. Did you mean 'Worker'? | TS2345 - Argument of type 'Window & typeof globalThis' is not assignable to parameter of type 'WorkerGlobalScopeInterface'.
+if (isWorker(self)) {
     self.worker = new MapWorker(self);
 }

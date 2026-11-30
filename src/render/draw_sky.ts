@@ -7,13 +7,14 @@ import SkyboxGeometry from './skybox_geometry';
 import {skyboxUniformValues, skyboxGradientUniformValues} from './program/skybox_program';
 import {skyboxCaptureUniformValues} from './program/skybox_capture_program';
 import {mat3, mat4} from 'gl-matrix';
-import assert from 'assert';
+import assert from '../style-spec/util/assert';
 import {globeToMercatorTransition} from '../geo/projection/globe_util';
 
 import type SkyLayer from '../style/style_layer/sky_style_layer';
 import type Program from './program';
 import type SourceCache from '../source/source_cache';
 import type Painter from './painter';
+import type {SkyboxCaptureUniformsType} from '../render/program/skybox_capture_program';
 
 export default drawSky;
 
@@ -77,7 +78,6 @@ function drawSkyboxGradient(painter: Painter, layer: SkyLayer, depthMode: DepthM
 
     painter.uploadCommonUniforms(context, program);
 
-    // @ts-expect-error - TS2554 - Expected 12-16 arguments, but got 11.
     program.draw(painter, gl.TRIANGLES, depthMode, StencilMode.disabled,
         painter.colorModeForRenderPass(), CullFaceMode.backCW,
         uniformValues, 'skyboxGradient', layer.skyboxGeometry.vertexBuffer,
@@ -92,20 +92,19 @@ function drawSkyboxFromCapture(painter: Painter, layer: SkyLayer, depthMode: Dep
 
     context.activeTexture.set(gl.TEXTURE0);
 
-    gl.bindTexture(gl.TEXTURE_CUBE_MAP, layer.skyboxTexture);
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, layer.skyboxTexture!);
 
     const uniformValues = skyboxUniformValues(transform.skyboxMatrix as Float32Array, layer.getCenter(painter, false), 0, opacity, temporalOffset);
 
     painter.uploadCommonUniforms(context, program);
 
-    // @ts-expect-error - TS2554 - Expected 12-16 arguments, but got 11.
     program.draw(painter, gl.TRIANGLES, depthMode, StencilMode.disabled,
         painter.colorModeForRenderPass(), CullFaceMode.backCW,
         uniformValues, 'skybox', layer.skyboxGeometry.vertexBuffer,
         layer.skyboxGeometry.indexBuffer, layer.skyboxGeometry.segment);
 }
 
-function drawSkyboxFace(painter: Painter, layer: SkyLayer, program: Program<any>, faceRotate: mat4, sunDirection: [number, number, number], i: number) {
+function drawSkyboxFace(painter: Painter, layer: SkyLayer, program: Program<SkyboxCaptureUniformsType>, faceRotate: mat4, sunDirection: [number, number, number], i: number) {
     const context = painter.context;
     const gl = context.gl;
 
@@ -117,13 +116,13 @@ function drawSkyboxFace(painter: Painter, layer: SkyLayer, program: Program<any>
         mat3.fromMat4(mat3.create(), faceRotate) as Float32Array,
         sunDirection,
         sunIntensity,
-        atmosphereColor,
-        atmosphereHaloColor);
+        atmosphereColor.toPremultipliedRenderColor(null),
+        atmosphereHaloColor.toPremultipliedRenderColor(null)
+    );
 
     const glFace = gl.TEXTURE_CUBE_MAP_POSITIVE_X + i;
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, glFace, layer.skyboxTexture, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, glFace, layer.skyboxTexture!, 0);
 
-    // @ts-expect-error - TS2554 - Expected 12-16 arguments, but got 11.
     program.draw(painter, gl.TRIANGLES, DepthMode.disabled, StencilMode.disabled, ColorMode.unblended, CullFaceMode.frontCW,
         uniformValues, 'skyboxCapture', layer.skyboxGeometry.vertexBuffer,
         layer.skyboxGeometry.indexBuffer, layer.skyboxGeometry.segment);
@@ -136,7 +135,7 @@ function captureSkybox(painter: Painter, layer: SkyLayer, width: number, height:
 
     // Using absence of fbo as a signal for lazy initialization of all resources, cache resources in layer object
     if (!fbo) {
-        fbo = layer.skyboxFbo = context.createFramebuffer(width, height, true, null);
+        fbo = layer.skyboxFbo = context.createFramebuffer(width, height, 1, null);
         layer.skyboxGeometry = new SkyboxGeometry(context);
         layer.skyboxTexture = context.gl.createTexture();
 
@@ -159,30 +158,25 @@ function captureSkybox(painter: Painter, layer: SkyLayer, width: number, height:
 
     const sunDirection = layer.getCenter(painter, true);
     const program = painter.getOrCreateProgram('skyboxCapture');
-    const faceRotate = new Float64Array(16) as unknown as mat4;
+    const faceRotate = new Float64Array(16);
 
     // +x;
-    mat4.identity(faceRotate);
-    mat4.rotateY(faceRotate, faceRotate, -Math.PI * 0.5);
+    mat4.fromYRotation(faceRotate, -Math.PI * 0.5);
     drawSkyboxFace(painter, layer, program, faceRotate, sunDirection, 0);
     // -x
-    mat4.identity(faceRotate);
-    mat4.rotateY(faceRotate, faceRotate, Math.PI * 0.5);
+    mat4.fromYRotation(faceRotate, Math.PI * 0.5);
     drawSkyboxFace(painter, layer, program, faceRotate, sunDirection, 1);
     // +y
-    mat4.identity(faceRotate);
-    mat4.rotateX(faceRotate, faceRotate, -Math.PI * 0.5);
+    mat4.fromXRotation(faceRotate, -Math.PI * 0.5);
     drawSkyboxFace(painter, layer, program, faceRotate, sunDirection, 2);
     // -y
-    mat4.identity(faceRotate);
-    mat4.rotateX(faceRotate, faceRotate, Math.PI * 0.5);
+    mat4.fromXRotation(faceRotate, Math.PI * 0.5);
     drawSkyboxFace(painter, layer, program, faceRotate, sunDirection, 3);
     // +z
     mat4.identity(faceRotate);
     drawSkyboxFace(painter, layer, program, faceRotate, sunDirection, 4);
     // -z
-    mat4.identity(faceRotate);
-    mat4.rotateY(faceRotate, faceRotate, Math.PI);
+    mat4.fromYRotation(faceRotate, Math.PI);
     drawSkyboxFace(painter, layer, program, faceRotate, sunDirection, 5);
 
     context.viewport.set([0, 0, painter.width, painter.height]);

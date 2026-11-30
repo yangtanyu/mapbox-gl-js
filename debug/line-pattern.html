@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <title>Display a line string with pattern</title>
 <meta name="viewport" content="initial-scale=1,maximum-scale=1,user-scalable=no">
-<link href='../dist/mapbox-gl.css' rel='stylesheet' />
+<meta name="description" content="`line-pattern` on two routes with an animated `line-trim-offset`, plus toggles for zoom-constant width, terrain and `line-z-offset`.">
+<meta name="mapbox:role" content="feature">
+<link href="../dist/mapbox-gl.css" rel="stylesheet" />
 <style>
     body { margin: 0; padding: 0; }
     #map { position: absolute; top: 0; bottom: 0; width: 100%; }
@@ -14,10 +16,10 @@
 <body>
 <div id="map"></div>
 <div id='config'></div>
-<script type='text/javascript' src="https://cdn.jsdelivr.net/npm/tweakpane@3.1.9/dist/tweakpane.min.js"></script>
-<script src='../dist/mapbox-gl-dev.js'></script>
-<script src='access_token_generated.js'></script>
-<script>
+<script type="text/javascript" src="https://cdn.jsdelivr.net/npm/tweakpane@3.1.9/dist/tweakpane.min.js"></script>
+<script type="module">
+import * as mapboxgl from '../dist/esm-dev/mapbox-gl.js';
+import {getAccessToken} from './access_token_generated.js';
 
 const lineBaseWidth = 16;
 const zoomConstExpression = {
@@ -106,6 +108,7 @@ window.onload = function() {
 };
 
 const map = window.map = new mapboxgl.Map({
+    accessToken: getAccessToken(),
     container: 'map',
     devtools: true,
     style: 'mapbox://styles/mapbox/standard',
@@ -157,13 +160,13 @@ const longRoute = {
             "geometry": {
                 "coordinates": [
                     [ 48.884680, 16.085282 ], [ 49.061463, 16.515979 ], [ 48.891005, 16.562687 ], [ 48.974135, 16.763008 ],
-                    [ 49.268492, 16.718297 ], [ 49.331357, 16.902966 ], [ 49.386120, 16.986536 ], [ 49.587155, 17.011794 ], 
+                    [ 49.268492, 16.718297 ], [ 49.331357, 16.902966 ], [ 49.386120, 16.986536 ], [ 49.587155, 17.011794 ],
                     [ 49.936453, 17.009859 ], [ 50.180135, 17.013721 ], [ 50.236977, 16.961266 ], [ 49.676524, 16.889389 ],
                     [ 49.528352, 16.714410 ], [ 49.408444, 16.321152 ], [ 49.556546, 16.118124 ], [ 49.802388, 16.008736 ],
-                    [ 50.056386, 15.991148 ], [ 50.415946, 16.075220 ], [ 50.674048, 16.215688 ], [ 50.180274, 16.204027 ], 
-                    [ 50.178172, 16.317207 ], [ 49.885689, 16.315238 ], [ 49.875532, 16.399057 ], [ 49.674499, 16.445862 ], 
+                    [ 50.056386, 15.991148 ], [ 50.415946, 16.075220 ], [ 50.674048, 16.215688 ], [ 50.180274, 16.204027 ],
+                    [ 50.178172, 16.317207 ], [ 49.885689, 16.315238 ], [ 49.875532, 16.399057 ], [ 49.674499, 16.445862 ],
                     [ 50.186082, 16.722162 ], [ 50.699853, 16.720252 ]
-                ], 
+                ],
                 "type": "LineString"
             }
         }

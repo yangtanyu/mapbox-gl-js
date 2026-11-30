@@ -1,13 +1,14 @@
 {
-  "name": "mapbox-gl-ts",
+  "name": "typescript-build-test",
   "scripts": {
-    "tsc": "tsc --project tsconfig.json"
-  },
-  "dependencies": {
-    "mapbox-gl": "file:../../../"
+    "pretest": "./pretest.sh",
+    "tsc": "tsc --project tsconfig.json",
+    "tsc:strict": "tsc --project tsconfig.strict.json",
+    "test": "npm run tsc && npm run tsc:strict"
   },
   "devDependencies": {
     "@types/geojson": "*",
-    "typescript": "^5.7.3"
+    "@types/node": "*",
+    "typescript": "^6.0.2"
   }
 }

@@ -15,8 +15,10 @@
           "updateImage",
           "marker",
           "./image/marker_20x20.png"
-        ],
-        ["wait"]
+        ]
+      ],
+      "skip-test": [
+        {"platform-tag-contains": "web", "reason": "not-implemented: image updates with a different size in gl-js"}
       ]
     }
   },

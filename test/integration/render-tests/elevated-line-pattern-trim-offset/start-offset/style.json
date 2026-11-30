@@ -4,7 +4,10 @@
     "test": {
       "width": 100,
       "height": 100,
-      "allowed": 0.003
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPS3D-1544"],
+      "image-threshold": [
+        {"platform-tag-contains": "web-macos-safari", "threshold": 0.002}
+      ]
     }
   },
   "zoom": 2,
@@ -55,7 +58,7 @@
       "lineMetrics": true
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "layers": [
     {
       "id": "line",
@@ -66,7 +69,7 @@
       },
       "paint": {
         "line-width": 10,
-        "line-pattern": "generic_icon",
+        "line-pattern": "information",
         "line-trim-offset": [0.0, 0.4]
       }
     }

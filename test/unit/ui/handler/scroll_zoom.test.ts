@@ -1,3 +1,4 @@
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-nocheck
 import {
     describe,
@@ -39,6 +40,7 @@ describe('ScrollZoomHandler', () => {
         // simulate a single 'wheel' event
         const startZoom = map.getZoom();
 
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -simulate.magicWheelZoomDelta});
         map._renderTaskQueue.run();
 
@@ -63,6 +65,7 @@ describe('ScrollZoomHandler', () => {
             map.once("zoomstart", () => {
                 resolve();
             });
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -20});
         });
         map.remove();
@@ -89,14 +92,19 @@ describe('ScrollZoomHandler', () => {
             [22, {type: 'wheel', deltaY: -376}],
         ];
 
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         const end = now + 500;
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         let lastWheelEvent = now;
         // simulate the above sequence of wheel events, with render frames
         // interspersed every 20ms
         while (now++ < end) {
+            // eslint-disable-next-line @typescript-eslint/restrict-plus-operands
             if (events.length && lastWheelEvent + events[0][0] === now) {
                 const [, event] = events.shift();
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 simulate.wheel(map.getCanvas(), event);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                 lastWheelEvent = now;
             }
             if (now % 20 === 0) {
@@ -119,8 +127,11 @@ describe('ScrollZoomHandler', () => {
         const simulateWheel = (_map) => {
             const actual: Array<any> = [];
             for (const delta of deltas) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
                 simulate.wheel(_map.getCanvas(), {type: 'wheel', deltaY: delta});
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
                 _map._renderTaskQueue.run();
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
                 actual.push(_map.getZoom());
             }
             return actual;
@@ -134,7 +145,8 @@ describe('ScrollZoomHandler', () => {
             map.transform.zoom = 10;
             setMockElevationTerrain(map, zeroElevationDem, tileSize);
             await waitFor(map, "render");
-            expect(map.painter.terrain.getAtPoint(new MercatorCoordinate(0.5, 0.5))).toEqual(0);
+            await vi.waitUntil(() => !!map.painter.terrain, {timeout: 3000});
+            expect(map.painter.terrain?.getAtPoint(new MercatorCoordinate(0.5, 0.5))).toEqual(0);
             expect(simulateWheel(map).map(v => fixedNum(v, 5))).toEqual(expected);
             map.remove();
         });
@@ -147,7 +159,8 @@ describe('ScrollZoomHandler', () => {
             map.transform.zoom = 10;
             setMockElevationTerrain(map, highElevationDem, tileSize);
             await waitFor(map, "render");
-            expect(map.painter.terrain.getAtPoint(new MercatorCoordinate(0.5, 0.5))).toEqual(1500);
+            await vi.waitUntil(() => !!map.painter.terrain, {timeout: 3000});
+            expect(map.painter.terrain?.getAtPoint(new MercatorCoordinate(0.5, 0.5))).toEqual(1500);
             expect(simulateWheel(map).map(v => fixedNum(v, 5))).toEqual(expected);
             map.remove();
         });
@@ -162,14 +175,17 @@ describe('ScrollZoomHandler', () => {
             await waitFor(map, "render");
             // zoom out to reach min zoom.
             for (let i = 0; i < 2; i++) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: 100});
                 map._renderTaskQueue.run();
             }
             const tr = map.transform.clone();
             // zooming out further should keep the map center stabile.
             for (let i = 0; i < 5; i++) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: 0.0001});
                 map._renderTaskQueue.run();
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: 100});
                 map._renderTaskQueue.run();
             }
@@ -179,7 +195,9 @@ describe('ScrollZoomHandler', () => {
         });
 
         test('Should keep maxZoom level during pitch', async () => {
-            vi.useFakeTimers();
+            vi.useFakeTimers({
+                toFake: ['performance'],
+            });
 
             const map = createMap({
                 interactive: true,
@@ -195,6 +213,7 @@ describe('ScrollZoomHandler', () => {
             await waitFor(map, "render");
 
             for (let i = 0; i < 10; i++) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -100});
                 map._renderTaskQueue.run();
             }
@@ -215,18 +234,21 @@ describe('ScrollZoomHandler', () => {
             setMockElevationTerrain(map, highElevationDem, tileSize);
 
             await waitFor(map, "render");
-            expect(map.painter.terrain.getAtPoint(new MercatorCoordinate(0.5, 0.5))).toEqual(1500);
+            await vi.waitUntil(() => !!map.painter.terrain, {timeout: 3000});
+            expect(map.painter.terrain?.getAtPoint(new MercatorCoordinate(0.5, 0.5))).toEqual(1500);
 
             // Start the scroll gesture with high elevation data by performing few scroll events
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-assignment
             simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: simulate.magicWheelZoomDelta});
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: 200});
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: 200});
             map._renderTaskQueue.run();
 
             // Simulate the switching of DEM tiles (due to LOD perhaps) to low elevation dems
-            const tiles = map.style.getOwnSourceCache('mapbox-dem')._tiles;
-            for (const tile in tiles)
-                tiles[tile].dem = zeroElevationDem;
+            for (const tile of map.style.getOwnSourceCache('mapbox-dem')._tiles.values())
+                tile.dem = zeroElevationDem;
 
             // Let easing function to modify the zoom
             let prevZoom = map.getZoom();
@@ -259,6 +281,7 @@ describe('ScrollZoomHandler', () => {
             map.transform.zoom = 0;
 
             for (let i = 0; i < 5; i++) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -100});
                 map._renderTaskQueue.run();
             }
@@ -267,9 +290,10 @@ describe('ScrollZoomHandler', () => {
 
             now += 500;
             map.transform.zoom = 0;
-            map.setProjection({name:'globe'});
+            map.setProjection({name: 'globe'});
 
             for (let i = 0; i < 5; i++) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -100});
                 map._renderTaskQueue.run();
             }
@@ -287,6 +311,7 @@ describe('ScrollZoomHandler', () => {
         map.setCenter([-178.90, 38.8888]);
 
         for (let i = 0; i < 2; i++) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -simulate.magicWheelZoomDelta});
             map._renderTaskQueue.run();
         }
@@ -304,9 +329,13 @@ describe('ScrollZoomHandler', () => {
 
         const startZoom = map.getZoom();
         // simulate  shift+'wheel' events
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -0, shiftKey: true});
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -0, shiftKey: true});
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -0, shiftKey: true});
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -0, shiftKey: true});
         map._renderTaskQueue.run();
 
@@ -323,9 +352,12 @@ describe('ScrollZoomHandler', () => {
         });
         map._renderTaskQueue.run();
 
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -1});
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -1});
         now += 1;
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: 2});
 
         map._renderTaskQueue.run();
@@ -334,6 +366,7 @@ describe('ScrollZoomHandler', () => {
         map._renderTaskQueue.run();
     });
 
+    // eslint-disable-next-line @typescript-eslint/require-await
     test('does not zoom if preventDefault is called on the wheel event', async () => {
         const map = createMap({
             interactive: true
@@ -342,6 +375,7 @@ describe('ScrollZoomHandler', () => {
         map.once('wheel', (e) => {
             e.preventDefault();
         });
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -simulate.magicWheelZoomDelta});
         map._renderTaskQueue.run();
         now += 400;
@@ -355,8 +389,10 @@ describe('ScrollZoomHandler', () => {
     /**
      * @note Flacky
      */
+    // eslint-disable-next-line @typescript-eslint/require-await
     test.skip('emits one movestart event and one moveend event while zooming', async () => {
-        vi.useFakeTimers(now);
+        vi.stubGlobal('performance', {now: () => now});
+
         const map = createMap({
             interactive: true
         });
@@ -377,13 +413,18 @@ describe('ScrollZoomHandler', () => {
             [30, {type: 'wheel', deltaY: -5}]
         ];
 
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         const end = now + 50;
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         let lastWheelEvent = now;
 
         while (now++ < end) {
+            // eslint-disable-next-line @typescript-eslint/restrict-plus-operands
             if (events.length && lastWheelEvent + events[0][0] === now) {
                 const [, event] = events.shift();
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 simulate.wheel(map.getCanvas(), event);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                 lastWheelEvent = now;
             }
             if (now % 20 === 0) {
@@ -403,7 +444,7 @@ describe('ScrollZoomHandler', () => {
      * @note Flacky
      */
     test.skip('emits one zoomstart event and one zoomend event while zooming', async () => {
-        vi.useFakeTimers(now);
+        vi.stubGlobal('performance', {now: () => now});
         const map = createMap({
             interactive: true
         });
@@ -424,13 +465,18 @@ describe('ScrollZoomHandler', () => {
             [30, {type: 'wheel', deltaY: -5}],
         ];
 
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         const end = now + 50;
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         let lastWheelEvent = now;
 
         while (now++ < end) {
+            // eslint-disable-next-line @typescript-eslint/restrict-plus-operands
             if (events.length && lastWheelEvent + events[0][0] === now) {
                 const [, event] = events.shift();
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 simulate.wheel(map.getCanvas(), event);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                 lastWheelEvent = now;
             }
             if (now % 20 === 0) {
@@ -460,6 +506,7 @@ test('When cooperativeGestures option is set to true, scroll zoom is prevented w
     const zoomSpy = vi.fn();
     map.on('zoom', zoomSpy);
 
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
     simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -simulate.magicWheelZoomDelta});
 
     expect(zoomSpy).not.toHaveBeenCalled(0);
@@ -471,6 +518,7 @@ test('When cooperativeGestures option is set to true, scroll zoom is activated w
     const zoomSpy = vi.fn();
     map.on('zoom', zoomSpy);
 
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
     simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -simulate.magicWheelZoomDelta, ctrlKey: true});
 
     map._renderTaskQueue.run();
@@ -484,6 +532,7 @@ test('When cooperativeGestures option is set to true, scroll zoom is activated w
     const zoomSpy = vi.fn();
     map.on('zoom', zoomSpy);
 
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
     simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -simulate.magicWheelZoomDelta, metaKey: true});
 
     map._renderTaskQueue.run();
@@ -498,6 +547,7 @@ test('When cooperativeGestures is true and map is in fullscreen, scroll zoom is 
     const zoomSpy = vi.fn();
     map.on('zoom', zoomSpy);
 
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
     simulate.wheel(map.getCanvas(), {type: 'wheel', deltaY: -simulate.magicWheelZoomDelta});
     map._renderTaskQueue.run();
 

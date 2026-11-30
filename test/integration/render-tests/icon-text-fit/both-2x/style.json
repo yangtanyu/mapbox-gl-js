@@ -2,12 +2,15 @@
   "version": 8,
   "metadata": {
     "test": {
-      "spriteFormat": "icon_set",
       "width": 128,
       "height": 64,
-      "pixelRatio": 2
+      "pixelRatio": 2,
+      "image-threshold": [
+        {"platform-tag-contains": "native", "threshold": 0.0005}
+      ]
     }
   },
+  "camera": {"camera-projection": "orthographic"},
   "sources": {
     "geojson": {
       "type": "geojson",

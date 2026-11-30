@@ -1,41 +1,48 @@
 import {VectorTile} from '@mapbox/vector-tile';
-import Protobuf from 'pbf';
-import {getArrayBuffer} from '../util/ajax';
+import {PbfReader} from 'pbf';
+import {getArrayBuffer, isHttpNotFound} from '../util/ajax';
 
 import type {Callback} from '../types/callback';
-import type {RequestedTileParameters} from './worker_source';
-import type Scheduler from '../util/scheduler';
+import type {Cancelable} from '../types/cancelable';
+import type {WorkerSourceVectorTileRequest} from './worker_source';
+import type {default as Scheduler, TaskMetadata} from '../util/scheduler';
 
 export type LoadVectorTileResult = {
     rawData: ArrayBuffer;
     vectorTile?: VectorTile;
-    expires?: any;
-    cacheControl?: any;
-    resourceTiming?: Array<PerformanceResourceTiming>;
+    headers?: Headers;
 };
 
 /**
- * @callback LoadVectorDataCallback
- * @param error
- * @param vectorTile
+ * Callback for vector tile data loading with a three-state contract:
+ * - `(null, data)` — tile has data, render normally
+ * - `(null, null)` — tile intentionally empty, render as empty (e.g. HTTP 404 on a sparse tileset)
+ * - `(err)` — real error, propagate further (e.g. network error, invalid tile data)
+ *
  * @private
  */
-export type LoadVectorDataCallback = Callback<LoadVectorTileResult | null | undefined>;
+export type LoadVectorDataCallback = Callback<LoadVectorTileResult | null>;
 
-export type AbortVectorData = () => void;
-export type LoadVectorData = (params: RequestedTileParameters, callback: LoadVectorDataCallback) => AbortVectorData | undefined;
+export type LoadVectorData = (params: WorkerSourceVectorTileRequest, callback: LoadVectorDataCallback) => Cancelable['cancel'] | undefined;
+
+type VectorDataRequest = (callback: LoadVectorDataCallback) => Cancelable['cancel'];
+
+type DedupedRequestEntry = {
+    result?: [Error | null | undefined, LoadVectorTileResult | null | undefined];
+    cancel?: Cancelable['cancel'];
+    callbacks?: LoadVectorDataCallback[];
+};
+
 export class DedupedRequest {
-    entries: {
-        [key: string]: any;
-    };
-    scheduler: Scheduler | null | undefined;
+    scheduler?: Scheduler;
+    entries: {[key: string]: DedupedRequestEntry;};
 
     constructor(scheduler?: Scheduler) {
         this.entries = {};
         this.scheduler = scheduler;
     }
 
-    request(key: string, metadata: any, request: any, callback: LoadVectorDataCallback): () => void {
+    request(key: string, metadata: TaskMetadata, request: VectorDataRequest, callback: LoadVectorDataCallback): Cancelable['cancel'] {
         const entry = this.entries[key] = this.entries[key] || {callbacks: []};
 
         if (entry.result) {
@@ -50,12 +57,12 @@ export class DedupedRequest {
             return () => {};
         }
 
-        entry.callbacks.push(callback);
+        entry.callbacks!.push(callback);
 
         if (!entry.cancel) {
-            entry.cancel = request((err, result) => {
+            entry.cancel = request((err?: Error | null, result?: LoadVectorTileResult | null) => {
                 entry.result = [err, result];
-                for (const cb of entry.callbacks) {
+                for (const cb of entry.callbacks!) {
                     if (this.scheduler) {
                         this.scheduler.add(() => {
                             cb(err, result);
@@ -70,9 +77,9 @@ export class DedupedRequest {
 
         return () => {
             if (entry.result) return;
-            entry.callbacks = entry.callbacks.filter(cb => cb !== callback);
+            entry.callbacks = entry.callbacks!.filter(cb => cb !== callback);
             if (!entry.callbacks.length) {
-                entry.cancel();
+                entry.cancel!();
                 delete this.entries[key];
             }
         };
@@ -83,36 +90,44 @@ export class DedupedRequest {
  * @private
  */
 export function loadVectorTile(
-    params: RequestedTileParameters,
+    this: {deduped: DedupedRequest},
+    params: WorkerSourceVectorTileRequest,
     callback: LoadVectorDataCallback,
     skipParse?: boolean,
-): () => void {
+): Cancelable['cancel'] {
     const key = JSON.stringify(params.request);
 
-    const makeRequest = (callback: LoadVectorDataCallback) => {
-        const request = getArrayBuffer(params.request, (err?: Error | null, data?: ArrayBuffer | null, cacheControl?: string | null, expires?: string | null) => {
-            if (err) {
-                callback(err);
-            } else if (data) {
+    const makeRequest: VectorDataRequest = (callback: LoadVectorDataCallback) => {
+        const controller = new AbortController();
+        getArrayBuffer(params.request!, controller.signal)
+            .then(({data, headers}) => {
                 callback(null, {
-                    vectorTile: skipParse ? undefined : new VectorTile(new Protobuf(data)),
                     rawData: data,
-                    cacheControl,
-                    expires
+                    vectorTile: skipParse ? undefined : new VectorTile(new PbfReader(data)),
+                    headers
                 });
-            }
-        });
+            })
+            .catch((err: Error) => {
+                if (controller.signal.aborted) return;
+                // HTTP 404 on a sparse tileset: the tile intentionally doesn't exist.
+                // Convert to empty result — no parent fallback for HTTP sources.
+                if (isHttpNotFound(err)) {
+                    callback(null, null);
+                } else {
+                    callback(err);
+                }
+            });
         return () => {
-            request.cancel();
-            callback();
+            controller.abort();
+            callback(null, null);
         };
     };
 
     if (params.data) {
         // if we already got the result earlier (on the main thread), return it directly
-        (this.deduped as DedupedRequest).entries[key] = {result: [null, params.data]};
+        this.deduped.entries[key] = {result: [null, params.data]};
     }
 
-    const callbackMetadata = {type: 'parseTile', isSymbolTile: params.isSymbolTile, zoom: params.tileZoom};
-    return (this.deduped as DedupedRequest).request(key, callbackMetadata, makeRequest, callback);
+    const metadata: TaskMetadata = {type: 'parseTile', renderSourceType: params.renderSourceType, zoom: params.tileZoom};
+    return this.deduped.request(key, metadata, makeRequest, callback);
 }

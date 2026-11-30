@@ -2,6 +2,7 @@ import {Event} from '../util/evented';
 import {TargetFeature} from '../util/vectortile_to_geojson';
 import featureFilter from '../style-spec/feature_filter/index';
 import {shouldSkipFeatureVariant, getFeatureTargetKey, type QrfTarget} from '../source/query_features';
+import {warnOnce} from '../util/util';
 
 import type Point from '@mapbox/point-geometry';
 import type LngLat from '../geo/lng_lat';
@@ -10,7 +11,7 @@ import type {FeatureFilter} from '../style-spec/feature_filter/index';
 import type {Map as MapboxMap} from './map';
 import type {FilterSpecification} from '../style-spec/types';
 import type {TargetDescriptor} from '../util/vectortile_to_geojson';
-import type {MapEvents, MapInteractionEventType, MapMouseEvent} from './events';
+import type {MapEventOf, MapEvents, MapInteractionEventType, MapMouseEvent} from './events';
 
 /**
  * `Interaction` is a configuration object used with {@link Map#addInteraction} to handle user events, such as clicks and hovers.
@@ -40,6 +41,7 @@ export type Interaction = {
 
     /**
      * A function that will be called when the interaction is triggered.
+     *
      * @param {InteractionEvent} event The event object.
      * @returns
      */
@@ -50,11 +52,11 @@ export type Interaction = {
  * `InteractionEvent` is an event object that is passed to the interaction handler.
  */
 export class InteractionEvent extends Event<MapEvents, MapInteractionEventType> {
-    override type: MapInteractionEventType;
-    override target: MapboxMap;
-    originalEvent: MouseEvent;
-    point: Point;
-    lngLat: LngLat;
+    override type!: MapInteractionEventType;
+    override target!: MapboxMap;
+    originalEvent!: MouseEvent;
+    point!: Point;
+    lngLat!: LngLat;
 
     /**
      * Prevents the event propagation to the next interaction in the stack.
@@ -99,14 +101,17 @@ export class InteractionSet {
     hoveredFeatures: Map<string, {feature: Feature; stop: boolean | void}>;
     prevHoveredFeatures: Map<string, {feature: Feature; stop: boolean | void}>;
 
-    constructor(map) {
+    constructor(map: MapboxMap) {
         this.map = map;
         this.interactionsByType = new Map(); // sort interactions into type buckets for fast handling
         this.delegatedInteractions = new Map();
         this.typeById = new Map(); // keep track of each id type for easy removal
         this.filters = new Map(); // cache compiled filter expressions for each interaction
+
         this.handleType = this.handleType.bind(this);
+
         this.handleMove = this.handleMove.bind(this);
+
         this.handleOut = this.handleOut.bind(this);
         this.hoveredFeatures = new Map();
         this.prevHoveredFeatures = new Map();
@@ -128,7 +133,7 @@ export class InteractionSet {
         if (type === 'mouseover') type = 'mouseenter';
         if (type === 'mouseout') type = 'mouseleave';
 
-        const interactions = this.interactionsByType.get(type) || new Map();
+        const interactions = this.interactionsByType.get(type) || new Map<string, Interaction>();
 
         // set up delegated map listeners if it's a hover interaction
         if (type === 'mouseenter' || type === 'mouseleave') {
@@ -140,7 +145,7 @@ export class InteractionSet {
 
         // if we didn't have an interaction of this type before, add a map listener for it
         } else if (interactions.size === 0) {
-            this.map.on(type, this.handleType);
+            this.map.on(type, this.handleType as (event: MapEventOf<MapInteractionEventType>) => void);
         }
 
         if (interactions.size === 0) {
@@ -180,7 +185,7 @@ export class InteractionSet {
                 this.map.off('mouseout', this.handleOut);
             }
         } else if (interactions.size === 0) {
-            this.map.off(type, this.handleType);
+            this.map.off(type, this.handleType as (event: MapEventOf<MapInteractionEventType>) => void);
         }
     }
 
@@ -191,7 +196,7 @@ export class InteractionSet {
                 targets.push({targetId, target: interaction.target, filter: this.filters.get(targetId)});
             }
         }
-        return this.map.style.queryRenderedTargets(point, targets, this.map.transform);
+        return this.map.style!.queryRenderedTargets(point, targets, this.map.transform);
     }
 
     handleMove(event: MapMouseEvent) {
@@ -213,6 +218,7 @@ export class InteractionSet {
         }
         if (featuresLeaving.size) {
             event.type = 'mouseleave';
+
             this.handleType(event, Array.from(featuresLeaving.values()));
         }
     }
@@ -227,12 +233,18 @@ export class InteractionSet {
     }
 
     handleType(event: MapMouseEvent, features?: Feature[]) {
+        const isMouseEnter = event.type === 'mouseenter';
+
+        if (isMouseEnter && !this.interactionsByType.has(event.type)) {
+            warnOnce(`mouseenter interaction required for mouseleave to work.`);
+            return;
+        }
+
         // The interactions are handled in reverse order of addition,
         // so that the last added interaction to the same target handles it first.
-        const interactions = Array.from(this.interactionsByType.get(event.type)).reverse();
+        const interactions = Array.from(this.interactionsByType.get(event.type)!).reverse();
         const delegated = !!features;
         features = features || this.queryTargets(event.point, interactions);
-        const isMouseEnter = event.type === 'mouseenter';
 
         let eventHandled = false;
         const uniqueFeatureSet = new Set<string>();
@@ -253,7 +265,7 @@ export class InteractionSet {
                     const targetFeatureId = getFeatureTargetKey(variant, feature, id);
 
                     // refresh feature state for features from delegated events (they're cached from previous move event)
-                    if (delegated) targetFeature.state = this.map.getFeatureState(targetFeature);
+                    if (delegated && targetFeature.id !== undefined) targetFeature.state = this.map.getFeatureState(targetFeature)!;
 
                     const hovered = isMouseEnter ? this.prevHoveredFeatures.get(targetFeatureId) : null;
                     const interactionEvent = new InteractionEvent(event, id, interaction, targetFeature);
@@ -288,7 +300,7 @@ export class InteractionSet {
             const {handler, target} = interaction;
             if (target) continue;
 
-            const stop = handler(new InteractionEvent(event, id, interaction, null));
+            const stop = handler(new InteractionEvent(event, id, interaction, (null)!));
             if (stop !== false) {
                 break;
             }

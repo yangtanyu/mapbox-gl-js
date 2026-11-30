@@ -17,21 +17,21 @@ export interface GeoJSONFeature extends GeoJSON.Feature {
 class Feature implements GeoJSONFeature {
     type: 'Feature';
     id?: number | string;
-    properties: Record<any, any>;
+    properties: Record<string, string | number | boolean>;
     tile?: {z: number; x: number; y: number};
     _geometry?: GeoJSON.Geometry;
-    _vectorTileFeature: VectorTileFeature;
+    _vectorTileFeature: VectorTileFeature | null | undefined;
     _x: number;
     _y: number;
     _z: number;
 
-    layer: LayerSpecification;
-    source: string;
+    layer!: LayerSpecification;
+    source!: string;
     sourceLayer?: string;
     state?: FeatureState;
     variants?: Record<string, FeatureVariant[]>;
 
-    constructor(vectorTileFeature: VectorTileFeature, z: number, x: number, y: number, id?: string | number) {
+    constructor(vectorTileFeature: VectorTileFeature | null | undefined, z: number, x: number, y: number, id?: string | number) {
         this.type = 'Feature';
 
         this._vectorTileFeature = vectorTileFeature;
@@ -39,24 +39,24 @@ class Feature implements GeoJSONFeature {
         this._x = x;
         this._y = y;
 
-        this.properties = vectorTileFeature.properties;
+        this.properties = vectorTileFeature ? vectorTileFeature.properties : {};
         this.id = id;
     }
 
     clone(): Feature {
         const feature = new Feature(this._vectorTileFeature, this._z, this._x, this._y, this.id);
-        if (this.state) feature.state = Object.assign({}, this.state);
-        if (this.layer) feature.layer = Object.assign({}, this.layer);
+        if (this.state) feature.state = {...this.state};
+        if (this.layer) feature.layer = {...this.layer};
         if (this.source) feature.source = this.source;
         if (this.sourceLayer) feature.sourceLayer = this.sourceLayer;
         return feature;
     }
 
     get geometry(): GeoJSON.Geometry {
-        if (this._geometry === undefined) {
+        if (this._geometry === undefined && this._vectorTileFeature) {
             this._geometry = this._vectorTileFeature.toGeoJSON(this._x, this._y, this._z).geometry;
         }
-        return this._geometry;
+        return this._geometry!;
     }
 
     set geometry(g: GeoJSON.Geometry) {
@@ -64,7 +64,7 @@ class Feature implements GeoJSONFeature {
     }
 
     toJSON(): GeoJSON.Feature {
-        const json = {
+        const json: GeoJSON.Feature & Partial<Pick<Feature, typeof customProps[number]>> = {
             type: 'Feature',
             state: undefined,
             geometry: this.geometry,
@@ -72,10 +72,10 @@ class Feature implements GeoJSONFeature {
         };
 
         for (const key of customProps) {
-            if (this[key] !== undefined) json[key] = this[key];
+            if (this[key] !== undefined) (json as Partial<Record<typeof key, Feature[typeof key]>>)[key] = this[key];
         }
 
-        return json as GeoJSON.Feature;
+        return json;
     }
 }
 
@@ -100,7 +100,7 @@ export type TargetDescriptor =
 export type FeatureVariant = {
     target: TargetDescriptor;
     namespace?: string;
-    properties?: Record<string, unknown>;
+    properties?: Record<string, string | number | boolean>;
     uniqueFeatureID?: boolean;
 };
 
@@ -111,10 +111,7 @@ export type FeatureVariant = {
  * Unlike features returned for root style featuresets, `TargetFeature` omits the `layer`, `source`, and `sourceLayer` properties if the feature belongs to import style.
  */
 export class TargetFeature extends Feature {
-    override layer;
-    override source;
-    override sourceLayer;
-    override variants: never;
+    override variants!: never;
 
     /**
      * The target descriptor of the feature.
@@ -131,7 +128,7 @@ export class TargetFeature extends Feature {
      */
     constructor(feature: Feature, variant: FeatureVariant) {
         super(feature._vectorTileFeature, feature._z, feature._x, feature._y, feature.id);
-        if (feature.state) this.state = Object.assign({}, feature.state);
+        if (feature.state) this.state = {...feature.state};
 
         this.target = variant.target;
         this.namespace = variant.namespace;
@@ -147,7 +144,7 @@ export class TargetFeature extends Feature {
     override toJSON(): GeoJSON.Feature & FeatureVariant {
         const json = super.toJSON() as GeoJSON.Feature & FeatureVariant;
 
-        json.target = this.target;
+        json.target = this.target!;
         json.namespace = this.namespace;
 
         return json;

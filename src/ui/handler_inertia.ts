@@ -1,5 +1,5 @@
 import browser from '../util/browser';
-import {bezier, clamp, extend} from '../util/util';
+import {bezier, clamp} from '../util/util';
 import Point from '@mapbox/point-geometry';
 
 import type {Map} from './map';
@@ -11,25 +11,17 @@ const defaultInertiaOptions = {
     easing: bezier(0, 0, 0.3, 1),
 };
 
-const defaultPanInertiaOptions = extend({
-    deceleration: 2500,
-    maxSpeed: 1400
-}, defaultInertiaOptions);
+const defaultPanInertiaOptions = {deceleration: 2500,
+    maxSpeed: 1400, ...defaultInertiaOptions};
 
-const defaultZoomInertiaOptions = extend({
-    deceleration: 20,
-    maxSpeed: 1400
-}, defaultInertiaOptions);
+const defaultZoomInertiaOptions = {deceleration: 20,
+    maxSpeed: 1400, ...defaultInertiaOptions};
 
-const defaultBearingInertiaOptions = extend({
-    deceleration: 1000,
-    maxSpeed: 360
-}, defaultInertiaOptions);
+const defaultBearingInertiaOptions = {deceleration: 1000,
+    maxSpeed: 360, ...defaultInertiaOptions};
 
-const defaultPitchInertiaOptions = extend({
-    deceleration: 1000,
-    maxSpeed: 90
-}, defaultInertiaOptions);
+const defaultPitchInertiaOptions = {deceleration: 1000,
+    maxSpeed: 90, ...defaultInertiaOptions};
 
 export type InertiaOptions = {
     linearity: number;
@@ -38,13 +30,22 @@ export type InertiaOptions = {
     maxSpeed: number;
 };
 
+export type InertiaSettings = {
+    zoomDelta?: number;
+    bearingDelta?: number;
+    pitchDelta?: number;
+    panDelta?: Point;
+    around?: Point | null;
+    pinchAround?: Point | null;
+};
+
 export type InputEvent = MouseEvent | TouchEvent | KeyboardEvent | WheelEvent;
 
 export default class HandlerInertia {
     _map: Map;
-    _inertiaBuffer: Array<{
+    _inertiaBuffer!: Array<{
         time: number;
-        settings: any;
+        settings: InertiaSettings;
     }>;
 
     constructor(map: Map) {
@@ -56,7 +57,7 @@ export default class HandlerInertia {
         this._inertiaBuffer = [];
     }
 
-    record(settings: any) {
+    record(settings: InertiaSettings) {
         this._drainInertiaBuffer();
         this._inertiaBuffer.push({time: browser.now(), settings});
     }
@@ -66,7 +67,7 @@ export default class HandlerInertia {
             now = browser.now(),
             cutoff = 160;   //msec
 
-        while (inertia.length > 0 && now - inertia[0].time > cutoff)
+        while (inertia.length > 0 && now - inertia[0]!.time > cutoff)
             inertia.shift();
     }
 
@@ -87,8 +88,8 @@ export default class HandlerInertia {
             bearing: 0,
             pitch: 0,
             pan: new Point(0, 0),
-            pinchAround: undefined,
-            around: undefined
+            pinchAround: undefined as Point | undefined,
+            around: undefined as Point | undefined
         };
 
         for (const {settings} of this._inertiaBuffer) {
@@ -100,13 +101,13 @@ export default class HandlerInertia {
             if (settings.pinchAround) deltas.pinchAround = settings.pinchAround;
         }
 
-        const lastEntry = this._inertiaBuffer[this._inertiaBuffer.length - 1];
-        const duration = (lastEntry.time - this._inertiaBuffer[0].time);
+        const lastEntry = this._inertiaBuffer.at(-1);
+        const duration = (lastEntry!.time - this._inertiaBuffer[0]!.time);
 
-        const easeOptions: Record<string, any> = {};
+        const easeOptions: EasingOptions & {easeId?: string; noMoveStart?: boolean} = {};
 
         if (deltas.pan.mag()) {
-            const result = calculateEasing(deltas.pan.mag(), duration, extend({}, defaultPanInertiaOptions, panInertiaOptions || {}));
+            const result = calculateEasing(deltas.pan.mag(), duration, {...defaultPanInertiaOptions, ...panInertiaOptions || {}});
             easeOptions.offset = deltas.pan.mult(result.amount / deltas.pan.mag());
             easeOptions.center = this._map.transform.center;
             extendDuration(easeOptions, result);

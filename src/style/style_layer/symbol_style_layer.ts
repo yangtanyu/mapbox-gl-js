@@ -1,12 +1,13 @@
 import {mat4} from 'gl-matrix';
-import StyleLayer from '../style_layer';
-import assert from 'assert';
+import StyleLayer, {rawLayoutMayUseHD} from '../style_layer';
+import {prepareHD} from '../../../modules/hd_worker';
+import assert from '../../style-spec/util/assert';
 import SymbolBucket from '../../data/bucket/symbol_bucket';
 import resolveTokens from '../../util/resolve_tokens';
 import {getLayoutProperties, getPaintProperties} from './symbol_style_layer_properties';
 import {computeColorAdjustmentMatrix} from '../../util/util';
 import {
-    PossiblyEvaluatedPropertyValue
+    PossiblyEvaluatedPropertyValue,
 } from '../properties';
 import {
     isExpression,
@@ -21,30 +22,41 @@ import FormatSectionOverride from '../format_section_override';
 import FormatExpression from '../../style-spec/expression/definitions/format';
 import Literal from '../../style-spec/expression/definitions/literal';
 import ProgramConfiguration from '../../data/program_configuration';
+import EXTENT from '../../style-spec/data/extent';
+import {getSymbolPlacementTileProjectionMatrix} from '../../geo/projection/projection_util';
 
+import type {PropertyValue, ConfigOptions, Properties, PossiblyEvaluated} from '../properties';
 import type {FormattedSection} from '../../style-spec/expression/types/formatted';
 import type {FormattedSectionExpression} from '../../style-spec/expression/definitions/format';
 import type {CreateProgramParams} from '../../render/painter';
-import type {ConfigOptions, Properties,
-    Transitionable,
-    Transitioning,
-    Layout,
-    PossiblyEvaluated,
-    PropertyValue
-} from '../properties';
 import type {BucketParameters} from '../../data/bucket';
 import type {LayoutProps, PaintProps} from './symbol_style_layer_properties';
 import type EvaluationParameters from '../evaluation_parameters';
-import type {LayerSpecification} from '../../style-spec/types';
+import type {LayerSpecification, SymbolLayerSpecification} from '../../style-spec/types';
 import type {Feature, SourceExpression, CompositeExpression} from '../../style-spec/expression/index';
 import type {Expression} from '../../style-spec/expression/expression';
 import type {CanonicalTileID} from '../../source/tile_id';
+import type Tile from '../../source/tile';
+import type {SymbolPlacementParameters} from '../../placement/symbol_placement_parameters';
 import type {LUT} from "../../util/lut";
+import type {ImageId} from '../../style-spec/expression/types/image_id';
+import type {ProgramName} from '../../render/program';
+import type SymbolAppearance from '../appearance';
+import type {AppearanceProps} from '../appearance_properties';
+import type {RuntimeModuleType} from '../style_layer';
+import type SourceCache from '../../source/source_cache';
+import type {FeatureStates} from '../../source/source_state';
 
 let properties: {
     layout: Properties<LayoutProps>;
     paint: Properties<PaintProps>;
 };
+
+const EMPTY_FEATURE_STATES: FeatureStates = {};
+
+function isStateDependent<T>(value: PossiblyEvaluatedPropertyValue<T>): boolean {
+    return value.value.kind !== 'constant' && value.value.isStateDependent;
+}
 
 const getProperties = () => {
     if (properties) {
@@ -60,29 +72,51 @@ const getProperties = () => {
 };
 
 class SymbolStyleLayer extends StyleLayer {
-    override _unevaluatedLayout: Layout<LayoutProps>;
-    override layout: PossiblyEvaluated<LayoutProps>;
+    override type!: 'symbol';
 
-    override _transitionablePaint: Transitionable<PaintProps>;
-    override _transitioningPaint: Transitioning<PaintProps>;
-    override paint: PossiblyEvaluated<PaintProps>;
+    override layout!: PossiblyEvaluated<LayoutProps>;
+    override paint!: PossiblyEvaluated<PaintProps>;
 
     _colorAdjustmentMatrix: mat4;
-    _saturation: number;
-    _contrast: number;
-    _brightnessMin: number;
-    _brightnessMax: number;
+    _saturation!: number;
+    _contrast!: number;
+    _brightnessMin!: number;
+    _brightnessMax!: number;
 
-    hasInitialOcclusionOpacityProperties: boolean;
+    hasOcclusionOpacityProperties: boolean;
+    // The overridable paint properties that `text-field` overrides, and the evaluated `text-field` they were found for
+    _overriddenProperties!: Array<keyof PaintProps>;
+    _overridesTextField: PossiblyEvaluatedPropertyValue<Formatted> | null;
 
     constructor(layer: LayerSpecification, scope: string, lut: LUT | null, options?: ConfigOptions | null) {
-        super(layer, getProperties(), scope, lut, options);
-        this._colorAdjustmentMatrix = mat4.identity([] as unknown as mat4);
-        this.hasInitialOcclusionOpacityProperties = (layer.paint !== undefined) && (('icon-occlusion-opacity' in layer.paint) || ('text-occlusion-opacity' in layer.paint));
+        super(layer, getProperties(), scope, lut, options, layer.layout ? (layer.layout as SymbolLayerSpecification['layout'])!['icon-image-use-theme'] as string : null);
+        this._colorAdjustmentMatrix = mat4.identity([]);
+        this.hasOcclusionOpacityProperties = (layer.paint !== undefined) && (('icon-occlusion-opacity' in layer.paint) || ('text-occlusion-opacity' in layer.paint));
+        this._overridesTextField = null;
     }
 
-    override recalculate(parameters: EvaluationParameters, availableImages: Array<string>) {
-        super.recalculate(parameters, availableImages);
+    override _handleSpecialPaintPropertyUpdate(name: string) {
+        if (name === 'icon-occlusion-opacity' || name === 'text-occlusion-opacity') {
+            this.hasOcclusionOpacityProperties = true;
+        }
+    }
+
+    override _finalizeEvaluated(parameters: EvaluationParameters, availableImages: ImageId[]) {
+        if (this.appearances) {
+            this.appearances.forEach(a => {
+                a.recalculate(parameters, availableImages, this.iconImageUseTheme!);
+            });
+        }
+
+        if (this.appearances.length !== 0) {
+            // When text-variable-anchor is present, a proper unified bbox for appearances would be very large as it
+            // needs to cover texts for all appearances for all anchors.
+            // A better solution might be to have a separate bbox for each anchor, but it requires significant changes
+            // in stored data and placement logic.
+            // For now we disable text-variable-anchor when appearances are present.
+            // Deleting it here makes it use the default value
+            delete (this.layout._values as Record<string, unknown>)['text-variable-anchor'];
+        }
 
         if (this.layout.get('icon-rotation-alignment') === 'auto') {
             if (this.layout.get('symbol-placement') !== 'point') {
@@ -111,10 +145,10 @@ class SymbolStyleLayer extends StyleLayer {
         const writingModes = this.layout.get('text-writing-mode');
         if (writingModes) {
             // remove duplicates, preserving order
-            const deduped = [];
+            const deduped: typeof writingModes = [];
 
             for (const m of writingModes) {
-                if (deduped.indexOf(m) < 0) deduped.push(m);
+                if (!deduped.includes(m)) deduped.push(m);
             }
             this.layout._values['text-writing-mode'] = deduped;
         } else if (this.layout.get('symbol-placement') === 'point') {
@@ -149,23 +183,80 @@ class SymbolStyleLayer extends StyleLayer {
         return this._colorAdjustmentMatrix;
     }
 
-    getValueAndResolveTokens(
-        name: any,
+    getValueAndResolveTokens<T extends keyof LayoutProps>(
+        name: T,
         feature: Feature,
         canonical: CanonicalTileID,
-        availableImages: Array<string>,
+        availableImages: ImageId[],
     ): string {
-        const value = this.layout.get(name).evaluate(feature, {}, canonical, availableImages);
-        const unevaluated = this._unevaluatedLayout._values[name];
-        if (!unevaluated.isDataDriven() && !isExpression(unevaluated.value) && value) {
+        const property = this.layout.get(name) as unknown as PossiblyEvaluatedPropertyValue<LayoutProps[T]>;
+        const value = property.evaluate(feature, {}, canonical, availableImages) as unknown as string;
+        const unevaluated = this.getLayoutPropertyValue(name);
+        if (!unevaluated!.isDataDriven() && !isExpression(unevaluated!.value) && value) {
             return resolveTokens(feature.properties, value);
         }
 
         return value;
     }
 
-    createBucket(parameters: BucketParameters<SymbolStyleLayer>): SymbolBucket {
+    getAppearanceValueAndResolveTokens<T extends keyof AppearanceProps>(
+        appearance: SymbolAppearance,
+        name: T,
+        feature: Feature,
+        canonical: CanonicalTileID,
+        availableImages: ImageId[],
+    ) {
+        const property = appearance.getLayoutProperty(name) as unknown as PossiblyEvaluatedPropertyValue<LayoutProps[T]>;
+        if (!property) return;
+
+        const value = property.evaluate(feature, {}, canonical, availableImages);
+        const unevaluated = appearance.getUnevaluatedLayoutProperties()._values[name].value;
+        if (!unevaluated.isDataDriven() && !isExpression(unevaluated.value) && value && typeof value === 'string') {
+            return resolveTokens(feature.properties, value);
+        }
+
+        return value;
+    }
+
+    override createBucket(parameters: BucketParameters<this>): SymbolBucket {
         return new SymbolBucket(parameters);
+    }
+
+    override placeSymbols(parameters: SymbolPlacementParameters, tiles: Array<Tile>, styleLayerOrder: number, sourceCache: SourceCache, checkAgainstClipLayer: boolean): void {
+        const {globalPlacement, transform, buildingIndex, fogState, groupOrders, replacementSource, mercatorCenter, fadeDuration} = parameters;
+
+        const statefulPlacement = isStateDependent(this.paint.get('placement-group')) ||
+            isStateDependent(this.paint.get('placement-priority'));
+        const featureStates: FeatureStates = statefulPlacement ?
+            sourceCache._state.getState(this.sourceLayer || '_geojsonTileLayer') : EMPTY_FEATURE_STATES;
+
+        for (const tile of tiles) {
+            const bucket = tile.getBucket(this) as SymbolBucket | undefined;
+            if (!bucket || this.fqid !== bucket.layerIds[0]) continue;
+
+            // Bakes road/building elevation into bucket.symbolInstances' zOffset ahead of the
+            // placement run
+            if (bucket.elevationType === 'offset' && buildingIndex) {
+                buildingIndex.updateZOffset(bucket, tile.tileID);
+            } else if (bucket.elevationType === 'road' && bucket.hdExt) {
+                bucket.hdExt.updateRoadElevation(bucket, tile.tileID.canonical);
+            }
+            bucket.updateZOffset();
+
+            globalPlacement.startSymbolSourceProcessing(bucket);
+            const bucketProjection = bucket.getProjection();
+            // The bucket may have been parsed under a different projection than the one
+            // currently active (e.g. mid globe <-> mercator transition, since buckets aren't
+            // reparsed on projection change)
+            // Create a scratch transform before computing matrices
+            const tileTransform = bucketProjection.name === transform.projection.name ? transform : transform.clone();
+            if (tileTransform !== transform) tileTransform.setProjection(bucket.projection);
+            const posMatrix = getSymbolPlacementTileProjectionMatrix(tile.tileID, bucketProjection, tileTransform, tileTransform.projection.name);
+            const invMatrix = bucketProjection.createInversionMatrix(tileTransform, tile.tileID.canonical);
+            const textPixelRatio = tile.tileSize / EXTENT;
+            bucket.addToPlacement(globalPlacement, posMatrix, invMatrix, mercatorCenter, tileTransform, textPixelRatio, tile, fogState, groupOrders, styleLayerOrder, featureStates, checkAgainstClipLayer ? replacementSource : null, fadeDuration);
+            globalPlacement.finishSourceProcessing();
+        }
     }
 
     override queryRadius(): number {
@@ -178,36 +269,38 @@ class SymbolStyleLayer extends StyleLayer {
     }
 
     _setPaintOverrides() {
-        for (const overridable of getProperties().paint.overridableProperties) {
-            if (!SymbolStyleLayer.hasPaintOverride(this.layout, overridable)) {
-                continue;
-            }
-            // @ts-expect-error - TS2345 - Argument of type 'string' is not assignable to parameter of type 'keyof PaintProps'.
-            const overriden = this.paint.get(overridable);
-            // @ts-expect-error - TS2345 - Argument of type 'unknown' is not assignable to parameter of type 'PossiblyEvaluatedPropertyValue<unknown>'.
+        const textField = this.layout.get('text-field');
+        if (this._overridesTextField !== textField) {
+            this._overridesTextField = textField;
+            this._overriddenProperties = (getProperties().paint.overridableProperties as Array<keyof PaintProps>)
+                .filter(name => SymbolStyleLayer.hasPaintOverride(this.layout, name));
+        }
+        for (const overridable of this._overriddenProperties) {
+            const overriden = this.paint.get(overridable) as unknown as PossiblyEvaluatedPropertyValue<unknown>;
             const override = new FormatSectionOverride(overriden);
-            // @ts-expect-error - TS2339 - Property 'property' does not exist on type 'unknown'.
-            const styleExpression = new StyleExpression(override, overriden.property.specification, this.scope, this.options);
+            const styleExpression = new StyleExpression(override, overriden.property.specification, this.scope, this.options, this.layout.get('icon-image-use-theme'));
+            const isLightConstant = overriden.value.kind === 'constant' || overriden.value.isLightConstant;
             let expression = null;
-            // eslint-disable-next-line no-warning-comments
-            // TODO: check why were the `isLightConstant` values omitted from the construction of these expressions
-            // @ts-expect-error - TS2339 - Property 'value' does not exist on type 'unknown'. | TS2339 - Property 'value' does not exist on type 'unknown'.
             if (overriden.value.kind === 'constant' || overriden.value.kind === 'source') {
-                expression = (new ZoomConstantExpression('source', styleExpression) as SourceExpression);
+                expression = (new ZoomConstantExpression('source', styleExpression, isLightConstant) as SourceExpression);
             } else {
                 expression = (new ZoomDependentExpression('composite',
                                                           styleExpression,
-                                                          // @ts-expect-error - TS2339 - Property 'value' does not exist on type 'unknown'.
                                                           overriden.value.zoomStops,
-                                                          // @ts-expect-error - TS2339 - Property 'value' does not exist on type 'unknown'.
-                                                          overriden.value._interpolationType) as CompositeExpression);
+                                                          overriden.value.interpolationType!,
+                                                          isLightConstant) as CompositeExpression);
             }
-            // @ts-expect-error - TS2339 - Property 'property' does not exist on type 'unknown'.
-            this.paint._values[overridable] = new PossiblyEvaluatedPropertyValue(overriden.property,
-                                                                                 expression,
-                                                                                 // @ts-expect-error - TS2339 - Property 'parameters' does not exist on type 'unknown'.
-                                                                                 overriden.parameters);
+            (this.paint._values as unknown as Record<string, PossiblyEvaluatedPropertyValue<unknown>>)[overridable] =
+                new PossiblyEvaluatedPropertyValue(overriden.property,
+                                                   expression,
+                                                   overriden.parameters);
         }
+    }
+
+    override isPlacementAffectedByPaintChanges(prev: unknown): boolean {
+        const prevPaint = prev as this['paint'];
+        // Placement caches the elevation of collision boxes, which depends on a constant symbol-z-offset.
+        return this.paint.get('symbol-z-offset').constantOr(undefined) !== prevPaint.get('symbol-z-offset').constantOr(undefined);
     }
 
     override _handleOverridablePaintPropertyUpdate<T, R>(name: string, oldValue: PropertyValue<T, R>, newValue: PropertyValue<T, R>): boolean {
@@ -219,7 +312,8 @@ class SymbolStyleLayer extends StyleLayer {
 
     static hasPaintOverride(layout: PossiblyEvaluated<LayoutProps>, propertyName: string): boolean {
         const textField = layout.get('text-field');
-        const property = getProperties().paint.properties[propertyName];
+
+        const property = getProperties().paint.properties[propertyName as keyof PaintProps] as {overrides?: {hasOverride: (o: unknown) => boolean}};
         let hasOverrides = false;
 
         const checkSections = (sections: Array<FormattedSection> | Array<FormattedSectionExpression>) => {
@@ -241,7 +335,7 @@ class SymbolStyleLayer extends StyleLayer {
                 if (hasOverrides) return;
 
                 if (expression instanceof Literal && typeOf(expression.value) === FormattedType) {
-                    const formatted: Formatted = ((expression.value) as any);
+                    const formatted = (expression.value) as Formatted;
                     checkSections(formatted.sections);
                 } else if (expression instanceof FormatExpression) {
                     checkSections(expression.sections);
@@ -250,7 +344,7 @@ class SymbolStyleLayer extends StyleLayer {
                 }
             };
 
-            const expr: ZoomConstantExpression<'source'> = ((textField.value) as any);
+            const expr = (textField.value) as ZoomConstantExpression<'source'>;
             if (expr._styleExpression) {
                 checkExpression(expr._styleExpression.expression);
             }
@@ -259,7 +353,7 @@ class SymbolStyleLayer extends StyleLayer {
         return hasOverrides;
     }
 
-    override getProgramIds(): string[] {
+    override getProgramIds(): ProgramName[] {
         return ['symbol'];
     }
 
@@ -268,6 +362,18 @@ class SymbolStyleLayer extends StyleLayer {
             config: new ProgramConfiguration(this, {zoom, lut}),
             overrideFog: false
         };
+    }
+
+    override hasElevation(): boolean {
+        return this.layout && this.layout.get('symbol-elevation-reference') === 'hd-road-markup';
+    }
+
+    override mayUse(type: RuntimeModuleType): boolean {
+        return type === 'HD' && rawLayoutMayUseHD(this, 'symbol-elevation-reference', v => v === 'hd-road-markup');
+    }
+
+    override prepare(): Promise<void> {
+        return this.mayUse('HD') ? prepareHD() : Promise.resolve();
     }
 }
 

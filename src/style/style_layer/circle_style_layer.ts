@@ -1,4 +1,5 @@
-import StyleLayer from '../style_layer';
+import StyleLayer, {rawLayoutMayUseHD} from '../style_layer';
+import {prepareHD} from '../../../modules/hd_worker';
 import CircleBucket from '../../data/bucket/circle_bucket';
 import {polygonIntersectsBufferedPoint} from '../../util/intersection_tests';
 import {getMaximumPaintValue, translateDistance, tilespaceTranslate} from '../query_utils';
@@ -6,12 +7,12 @@ import {getLayoutProperties, getPaintProperties} from './circle_style_layer_prop
 import {vec4, vec3} from 'gl-matrix';
 import Point from '@mapbox/point-geometry';
 import ProgramConfiguration from '../../data/program_configuration';
-import assert from 'assert';
+import assert from '../../style-spec/util/assert';
 import {latFromMercatorY, mercatorZfromAltitude} from '../../geo/mercator_coordinate';
 import EXTENT from '../../style-spec/data/extent';
 import {circleDefinesValues} from '../../render/program/circle_program';
 
-import type {Transitionable, Transitioning, Layout, PossiblyEvaluated, ConfigOptions} from '../properties';
+import type {PossiblyEvaluated, ConfigOptions} from '../properties';
 import type {Ray} from '../../util/primitives';
 import type {FeatureState} from '../../style-spec/expression/index';
 import type Transform from '../../geo/transform';
@@ -21,17 +22,17 @@ import type {LayerSpecification} from '../../style-spec/types';
 import type {TilespaceQueryGeometry} from '../query_geometry';
 import type {DEMSampler} from '../../terrain/elevation';
 import type {VectorTileFeature} from '@mapbox/vector-tile';
+import type {RuntimeModuleType} from '../style_layer';
 import type {CreateProgramParams} from '../../render/painter';
 import type {DynamicDefinesType} from '../../render/program/program_uniforms';
 import type {LUT} from "../../util/lut";
+import type {ProgramName} from '../../render/program';
 
 class CircleStyleLayer extends StyleLayer {
-    override _unevaluatedLayout: Layout<LayoutProps>;
-    override layout: PossiblyEvaluated<LayoutProps>;
+    override type!: 'circle';
 
-    override _transitionablePaint: Transitionable<PaintProps>;
-    override _transitioningPaint: Transitioning<PaintProps>;
-    override paint: PossiblyEvaluated<PaintProps>;
+    override layout!: PossiblyEvaluated<LayoutProps>;
+    override paint!: PossiblyEvaluated<PaintProps>;
 
     constructor(layer: LayerSpecification, scope: string, lut: LUT | null, options?: ConfigOptions | null) {
         const properties = {
@@ -41,14 +42,14 @@ class CircleStyleLayer extends StyleLayer {
         super(layer, properties, scope, lut, options);
     }
 
-    createBucket(parameters: BucketParameters<CircleStyleLayer>): CircleBucket<CircleStyleLayer> {
+    override createBucket(parameters: BucketParameters<this>): CircleBucket<CircleStyleLayer> {
         return new CircleBucket(parameters);
     }
 
     override queryRadius(bucket: Bucket): number {
-        const circleBucket: CircleBucket<CircleStyleLayer> = (bucket as any);
-        return getMaximumPaintValue('circle-radius', this, circleBucket) +
-            getMaximumPaintValue('circle-stroke-width', this, circleBucket) +
+        const programConfiguration = (bucket as CircleBucket<CircleStyleLayer>).programConfigurations.get(this.id);
+        return getMaximumPaintValue('circle-radius', this, programConfiguration) +
+            getMaximumPaintValue('circle-stroke-width', this, programConfiguration) +
 
             translateDistance(this.paint.get('circle-translate'));
     }
@@ -77,7 +78,7 @@ class CircleStyleLayer extends StyleLayer {
             this.paint.get('circle-pitch-scale') === 'map', translation, size);
     }
 
-    override getProgramIds(): Array<string> {
+    override getProgramIds(): ProgramName[] {
         return ['circle'];
     }
 
@@ -88,6 +89,24 @@ class CircleStyleLayer extends StyleLayer {
             defines: definesValues,
             overrideFog: false
         };
+    }
+
+    override is3D(terrainEnabled?: boolean): boolean {
+        if (terrainEnabled) return false;
+
+        return !!this.layout && this.layout.get('circle-elevation-reference') !== 'none';
+    }
+
+    override hasElevation(): boolean {
+        return this.layout && this.layout.get('circle-elevation-reference') !== 'none';
+    }
+
+    override mayUse(type: RuntimeModuleType): boolean {
+        return type === 'HD' && rawLayoutMayUseHD(this, 'circle-elevation-reference', v => v === 'hd-road-markup');
+    }
+
+    override prepare(): Promise<void> {
+        return this.mayUse('HD') ? prepareHD() : Promise.resolve();
     }
 }
 
@@ -135,7 +154,7 @@ export function queryIntersectsCircle(
                 queryGeometry.tilespaceRays.map((r) => intersectAtHeight(r, z)) :
                 queryGeometry.queryGeometry.screenGeometry;
 
-            const projectedCenter = vec4.transformMat4([] as any, [reproj.x, reproj.y, reproj.z, 1], pixelPosMatrix);
+            const projectedCenter = vec4.transformMat4([], [reproj.x, reproj.y, reproj.z, 1], pixelPosMatrix);
             if (!scaleWithMap && alignWithMap) {
                 size *= projectedCenter[3] / transform.cameraToCenterDistance;
             } else if (scaleWithMap && !alignWithMap) {
@@ -158,7 +177,7 @@ export function queryIntersectsCircle(
 }
 
 function projectPoint(x: number, y: number, z: number, pixelPosMatrix: Float32Array) {
-    const point = vec4.transformMat4([] as any, [x, y, z, 1], pixelPosMatrix);
+    const point = vec4.transformMat4([], [x, y, z, 1], pixelPosMatrix);
     return new Point(point[0] / point[3], point[1] / point[3]);
 }
 

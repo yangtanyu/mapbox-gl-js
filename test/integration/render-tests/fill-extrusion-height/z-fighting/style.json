@@ -3,12 +3,15 @@
   "metadata": {
     "test": {
       "height": 512,
-      "allowed": 0.008,
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPSNAT-4283"],
       "operations": [
         ["wait"],
         ["setPaintProperty", "extrusion", "fill-extrusion-ambient-occlusion-intensity", 0.001],
         ["setPaintProperty", "extrusion-pattern", "fill-extrusion-ambient-occlusion-intensity", 0.001],
         ["wait"]
+      ],
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.008}
       ]
     }
   },
@@ -98,7 +101,7 @@
   "pitch": 66,
   "zoom": 18,
   "bearing": 80,
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "layers": [
     {
       "id": "extrusion",
@@ -116,7 +119,7 @@
       "type": "fill-extrusion",
       "source": "geojson",
       "paint": {
-        "fill-extrusion-pattern": ["case", ["<=", ["get", "height"], 20], "generic_icon", "hospital_icon"],
+        "fill-extrusion-pattern": ["case", ["<=", ["get", "height"], 20], "information", "hospital"],
         "fill-extrusion-translate": [0, -150],
         "fill-extrusion-translate-anchor": "map",
         "fill-extrusion-height": ["get", "height"],

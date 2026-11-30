@@ -1,5 +1,4 @@
-/* eslint-env browser */
-/* eslint-disable import/no-commonjs */
+/* eslint-disable import-x/no-commonjs */
 /* global WorkerGlobalScope */
 
 // Tests running in the browser need to be able to persist files to disk in certain situations.
@@ -11,9 +10,14 @@ function isWorker() {
     // @ts-expect-error - TS2304
     return typeof WorkerGlobalScope !== 'undefined' && typeof self !== 'undefined' && self instanceof WorkerGlobalScope;
 }
+/**
+ * @param {string} filepath
+ * @param {string} data
+ * @param {() => void} cb
+ */
 const browserWriteFile = (filepath, data, cb) => {
     const xhttp = new XMLHttpRequest();
-    xhttp.onreadystatechange = function() {
+    xhttp.onreadystatechange = function () {
         if (xhttp.readyState === 4 && xhttp.status === 200) {
             cb();
         }
@@ -29,8 +33,9 @@ const browserWriteFile = (filepath, data, cb) => {
 };
 
 if (isWorker()) {
-    onmessage = function(e) {
-        e.data.forEach((file) => {
+    onmessage = function (e) {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
+        e.data.forEach((/** @type {{path: string, data: string}} */ file) => {
             browserWriteFile(
               file.path,
               file.data,

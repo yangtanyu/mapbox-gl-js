@@ -1,10 +1,10 @@
 {
+  "description": "On terrain init, before center gets terrain data, keep map in 2D.",
   "version": 8,
   "metadata": {
     "test": {
       "height": 1024,
       "width": 256,
-      "description": "On terrain init, before center gets terrain data, keep map in 2D.",
       "operations": [
         [
           "wait"
@@ -16,7 +16,7 @@
   "zoom": 14.51,
   "pitch": 60,
   "bearing": -45,
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "terrain": {
     "source": "rgbterrain"
   },
@@ -43,7 +43,7 @@
       "id": "background",
       "type": "background",
       "paint": {
-        "background-pattern": "airport_icon"
+        "background-pattern": "airport"
       }
     },
     {

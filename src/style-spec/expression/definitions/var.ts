@@ -26,7 +26,7 @@ class Var implements Expression {
         return new Var(name, context.scope.get(name));
     }
 
-    evaluate(ctx: EvaluationContext): any {
+    evaluate(ctx: EvaluationContext): unknown {
         return this.boundExpression.evaluate(ctx);
     }
 

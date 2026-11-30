@@ -1,24 +1,24 @@
 import styleSpec from '../style-spec/reference/latest';
-import {extend, smoothstep} from '../util/util';
-import {Evented} from '../util/evented';
-import {validateStyle, validateFog, emitValidationErrors} from './validate_style';
-import {Properties, Transitionable, PossiblyEvaluated, DataConstantProperty} from './properties';
-import {FOG_PITCH_START, FOG_PITCH_END, FOG_OPACITY_THRESHOLD, getFogOpacityAtLngLat, getFogOpacityAtMercCoord, getFovAdjustedFogRange, getFogOpacityForBounds} from './fog_helpers';
+import {smoothstep} from '../util/util';
+import {validateFog} from './validate_style';
+import {Properties, DataConstantProperty} from './properties';
+import {StyleProperties} from './style_properties';
+import {FOG_PITCH_START, FOG_PITCH_END, FOG_OPACITY_THRESHOLD, getFogOpacityAtLngLat, getFogOpacityAtMercCoord, getFogOpacityForBounds} from './fog_helpers';
 import {number as interpolate, array as vecInterpolate} from '../style-spec/util/interpolate';
 import {globeToMercatorTransition} from '../geo/projection/globe_util';
 import EXTENT from '../style-spec/data/extent';
 
+import type {mat4, vec3} from 'gl-matrix';
 import type {Frustum} from '../util/primitives';
 import type {OverscaledTileID} from '../source/tile_id';
 import type Color from '../style-spec/util/color';
 import type {FogSpecification} from '../style-spec/types';
-import type EvaluationParameters from './evaluation_parameters';
-import type {TransitionParameters, ConfigOptions, Transitioning} from './properties';
+import type {ConfigOptions, PropertyValueSpecifications} from './properties';
 import type LngLat from '../geo/lng_lat';
 import type Transform from '../geo/transform';
 import type {StyleSetterOptions} from '../style/style';
 import type {FogState} from './fog_helpers';
-import type {mat4, vec3} from 'gl-matrix';
+import type {StylePropertySpecification} from '../style-spec/style-spec';
 
 type Props = {
     ["range"]: DataConstantProperty<[number, number]>;
@@ -33,39 +33,31 @@ type Props = {
     ["vertical-range"]: DataConstantProperty<[number, number]>;
 };
 
-class Fog extends Evented {
-    _transitionable: Transitionable<Props>;
-    _transitioning: Transitioning<Props>;
-    properties: PossiblyEvaluated<Props>;
-    _options: FogSpecification;
-    scope: string;
+const fogReference = styleSpec.fog as Record<string, StylePropertySpecification>;
 
+class Fog extends StyleProperties<Props> {
     // Alternate projections do not yet support fog.
     // Hold on to transform so that we know whether a projection is set.
     _transform: Transform;
 
     constructor(fogOptions: FogSpecification | null | undefined, transform: Transform, scope: string, configOptions?: ConfigOptions | null) {
-        super();
-
         const fogProperties: Properties<Props> = new Properties({
-            "range": new DataConstantProperty(styleSpec.fog.range),
-            "color": new DataConstantProperty(styleSpec.fog.color),
+            "range": new DataConstantProperty(fogReference.range!),
+            "color": new DataConstantProperty(fogReference.color!),
             "color-use-theme": new DataConstantProperty({"type": "string", "property-type": "data-constant", "default": "default"}),
-            "high-color": new DataConstantProperty(styleSpec.fog["high-color"]),
+            "high-color": new DataConstantProperty(fogReference["high-color"]!),
             "high-color-use-theme": new DataConstantProperty({"type": "string", "property-type": "data-constant", "default": "default"}),
-            "space-color": new DataConstantProperty(styleSpec.fog["space-color"]),
+            "space-color": new DataConstantProperty(fogReference["space-color"]!),
             "space-color-use-theme": new DataConstantProperty({"type": "string", "property-type": "data-constant", "default": "default"}),
-            "horizon-blend": new DataConstantProperty(styleSpec.fog["horizon-blend"]),
-            "star-intensity": new DataConstantProperty(styleSpec.fog["star-intensity"]),
-            "vertical-range": new DataConstantProperty(styleSpec.fog["vertical-range"]),
+            "horizon-blend": new DataConstantProperty(fogReference["horizon-blend"]!),
+            "star-intensity": new DataConstantProperty(fogReference["star-intensity"]!),
+            "vertical-range": new DataConstantProperty(fogReference["vertical-range"]!),
         });
 
-        this._transitionable = new Transitionable(fogProperties, scope, new Map(configOptions));
-        this.set(fogOptions, configOptions);
-        this._transitioning = this._transitionable.untransitioned();
+        super(fogProperties, scope, new Map(configOptions));
         this._transform = transform;
-        this.properties = new PossiblyEvaluated(fogProperties);
-        this.scope = scope;
+        this.set(fogOptions!);
+        this._transitionable.snap();
     }
 
     get state(): FogState {
@@ -73,13 +65,15 @@ class Fog extends Evented {
         const isGlobe = tr.projection.name === 'globe';
         const transitionT = globeToMercatorTransition(tr.zoom);
         const range = this.properties.get('range');
-        const globeFixedFogRange = [0.5, 3];
+        const globeFixedFogRange = [2, 4.5];
+        const shift = 0.5 / Math.tan(tr._fov * 0.5);
+        const fovAdjustedRange: [number, number] = [range[0] + shift, range[1] + shift];
         return {
 
             range: isGlobe ? [
-                interpolate(globeFixedFogRange[0], range[0], transitionT),
-                interpolate(globeFixedFogRange[1], range[1], transitionT)
-            ] : range,
+                interpolate(globeFixedFogRange[0]!, fovAdjustedRange[0], transitionT),
+                interpolate(globeFixedFogRange[1]!, fovAdjustedRange[1], transitionT)
+            ] : fovAdjustedRange,
 
             horizonBlend: this.properties.get('horizon-blend'),
 
@@ -88,7 +82,7 @@ class Fog extends Evented {
     }
 
     get(): FogSpecification {
-        return this._transitionable.serialize() as any;
+        return this._transitionable.serialize();
     }
 
     set(fog?: FogSpecification, configOptions?: ConfigOptions | null, options: StyleSetterOptions = {}) {
@@ -96,17 +90,14 @@ class Fog extends Evented {
             return;
         }
 
-        const properties = extend({}, fog);
-        for (const name of Object.keys(styleSpec.fog)) {
-            // Fallback to use default style specification when the properties wasn't set
-            if (properties[name] === undefined) {
-                properties[name] = styleSpec.fog[name].default;
+        const properties = {...fog};
+        for (const name of Object.keys(fogReference)) {
+            if ((properties as Record<string, unknown>)[name] === undefined) {
+                (properties as Record<string, unknown>)[name] = fogReference[name]!.default;
             }
         }
 
-        this._options = properties;
-        // @ts-expect-error - TS2345 - Argument of type 'FogSpecification' is not assignable to parameter of type 'PropertyValueSpecifications<Props>'.
-        this._transitionable.setTransitionOrValue(this._options, configOptions);
+        this._setValues(properties as PropertyValueSpecifications<Props>, configOptions);
     }
 
     getOpacity(pitch: number): number {
@@ -115,8 +106,7 @@ class Fog extends Evented {
         const fogColor = (this.properties && this.properties.get('color')) || 1.0;
         const isGlobe = this._transform.projection.name === 'globe';
         const pitchFactor = isGlobe ? 1.0 : smoothstep(FOG_PITCH_START, FOG_PITCH_END, pitch);
-        // @ts-expect-error - TS2339 - Property 'a' does not exist on type 'unknown'.
-        return pitchFactor * fogColor.a;
+        return pitchFactor * (fogColor).a;
     }
 
     getOpacityAtLatLng(lngLat: LngLat, transform: Transform): number {
@@ -138,11 +128,11 @@ class Fog extends Evented {
         return getFogOpacityForBounds(this.state, matrix, x0, y0, x1, y1, this._transform);
     }
 
-    getFovAdjustedRange(fov: number): [number, number] {
+    getRangeForProjection(): [number, number] {
         // We can return any arbitrary range because we expect opacity=0 to clean it up
         if (!this._transform.projection.supportsFog) return [0, 1];
 
-        return getFovAdjustedFogRange(this.state, fov);
+        return this.state.range;
     }
 
     isVisibleOnFrustum(frustum: Frustum): boolean {
@@ -157,55 +147,19 @@ class Fog extends Evented {
             const farPoint = frustum.points[pointIdx];
             let flatPoint: vec3 | null | undefined;
 
-            if (farPoint[2] >= 0.0) {
+            if (farPoint![2] >= 0.0) {
                 flatPoint = farPoint;
             } else {
                 const nearPoint = frustum.points[pointIdx - 4];
-                // @ts-expect-error - TS2322 - Type 'number[]' is not assignable to type 'vec3'.
-                flatPoint = vecInterpolate((nearPoint as any), (farPoint as any), nearPoint[2] / (nearPoint[2] - farPoint[2]));
+                flatPoint = vecInterpolate(nearPoint as number[], farPoint as number[], nearPoint![2] / (nearPoint![2] - farPoint![2]));
             }
 
-            if (getFogOpacityAtMercCoord(this.state, flatPoint[0], flatPoint[1], 0, this._transform) >= FOG_OPACITY_THRESHOLD) {
+            if (getFogOpacityAtMercCoord(this.state, flatPoint![0], flatPoint![1], 0, this._transform) >= FOG_OPACITY_THRESHOLD) {
                 return true;
             }
         }
 
         return false;
-    }
-
-    updateConfig(configOptions?: ConfigOptions | null) {
-        // @ts-expect-error - TS2345 - Argument of type 'FogSpecification' is not assignable to parameter of type 'PropertyValueSpecifications<Props>'.
-        this._transitionable.setTransitionOrValue(this._options, new Map(configOptions));
-    }
-
-    updateTransitions(parameters: TransitionParameters) {
-        this._transitioning = this._transitionable.transitioned(parameters, this._transitioning);
-    }
-
-    hasTransition(): boolean {
-        return this._transitioning.hasTransition();
-    }
-
-    recalculate(parameters: EvaluationParameters) {
-        this.properties = this._transitioning.possiblyEvaluate(parameters);
-    }
-
-    _validate(
-        validate: any,
-        value: unknown,
-        options?: {
-            validate?: boolean;
-        },
-    ): boolean {
-        if (options && options.validate === false) {
-            return false;
-        }
-
-        return emitValidationErrors(this, validate.call(validateStyle, extend({
-            value,
-            style: {glyphs: true, sprite: true},
-            styleSpec
-        })));
     }
 }
 

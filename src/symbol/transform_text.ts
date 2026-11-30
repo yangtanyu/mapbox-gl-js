@@ -1,4 +1,4 @@
-import {plugin as rtlTextPlugin} from '../source/rtl_text_plugin';
+import {rtl} from './rtl_text';
 
 import type SymbolStyleLayer from '../style/style_layer/symbol_style_layer';
 import type {Feature} from '../style-spec/expression/index';
@@ -13,14 +13,14 @@ function transformText(text: string, layer: SymbolStyleLayer, feature: Feature) 
         text = text.toLocaleLowerCase();
     }
 
-    if (rtlTextPlugin.applyArabicShaping) {
-        text = rtlTextPlugin.applyArabicShaping(text);
+    if (rtl) {
+        text = rtl.applyArabicShaping(text);
     }
 
     return text;
 }
 
-export default function(text: Formatted, layer: SymbolStyleLayer, feature: Feature): Formatted {
+export default function (text: Formatted, layer: SymbolStyleLayer, feature: Feature): Formatted {
     text.sections.forEach(section => {
         section.text = transformText(section.text, layer, feature);
     });

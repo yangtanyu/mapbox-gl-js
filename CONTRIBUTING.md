@@ -9,14 +9,16 @@ Install the Xcode Command Line Tools Package
 xcode-select --install
 ```
 
-Install [node.js](https://nodejs.org/) version 20
-```bash
-brew install node@20
-```
+Install [nvm](https://github.com/nvm-sh/nvm) following the instructions [here](https://github.com/nvm-sh/nvm?tab=readme-ov-file#install--update-script)
 
 Clone the repository
 ```bash
 git clone git@github.com:mapbox/mapbox-gl-js.git
+```
+
+Install the node version defined in `.nvmrc`
+```bash
+nvm install
 ```
 
 Install node module dependencies
@@ -26,16 +28,22 @@ npm install
 
 ### Linux
 
-Install [git](https://git-scm.com/), [node.js](https://nodejs.org/) version 20, [GNU Make](http://www.gnu.org/software/make/), and libglew-dev
+Install [git](https://git-scm.com/), [GNU Make](http://www.gnu.org/software/make/), and libglew-dev
 ```bash
 sudo apt-get update
-curl -sL https://deb.nodesource.com/setup_20.x | sudo bash -
-sudo apt-get install build-essential git nodejs libglew-dev libxi-dev
+sudo apt-get install build-essential git libglew-dev libxi-dev
 ```
+
+Install [nvm](https://github.com/nvm-sh/nvm) following the instructions [here](https://github.com/nvm-sh/nvm?tab=readme-ov-file#install--update-script)
 
 Clone the repository
 ```bash
 git clone git@github.com:mapbox/mapbox-gl-js.git
+```
+
+Install the node version defined in `.nvmrc`
+```bash
+nvm install
 ```
 
 Install node module dependencies
@@ -45,11 +53,16 @@ npm install
 
 ### Windows
 
-Install [git](https://git-scm.com/), [node.js](https://nodejs.org/) version 20, [npm and node-gyp](https://github.com/Microsoft/nodejs-guidelines/blob/master/windows-environment.md#compiling-native-addon-modules).
+Install [git](https://git-scm.com/), [npm and node-gyp](https://github.com/Microsoft/nodejs-guidelines/blob/master/windows-environment.md#compiling-native-addon-modules) and [nvm](https://github.com/nvm-sh/nvm)
 
 Clone the repository
 ```bash
 git clone git@github.com:mapbox/mapbox-gl-js.git
+```
+
+Install the node version defined in `.nvmrc`
+```bash
+nvm install
 ```
 
 Install node module dependencies
@@ -57,15 +70,61 @@ Install node module dependencies
 npm install
 ```
 
-## Serving the Debug Page
+## Serving the Debug Pages
 
 Start the debug server
 
 ```bash
-MAPBOX_ACCESS_TOKEN={YOUR_MAPBOX_ACCESS_TOKEN} npm run start-debug
+MAPBOX_ACCESS_TOKEN={YOUR_MAPBOX_ACCESS_TOKEN} npm start
 ```
 
-Open the debug page at [http://localhost:9966/debug](http://localhost:9966/debug)
+Open the catalog of debug pages at [http://localhost:9966/debug/](http://localhost:9966/debug/)
+
+The catalog is generated on request from the `description` and `mapbox:*` meta tags each page
+declares, so a page you add or annotate shows up on reload. It is not a committed file. To write
+it out for serving `debug/` some other way:
+
+```bash
+npm run generate-debug-index
+```
+
+## Adding a Debug Page
+
+Every page under `debug/` declares what it is for, so the catalog can list it. The catalog is what keeps the folder discoverable and reviewable.
+
+Add the following to the page's `<head>`. CI fails if either required tag is missing or malformed:
+- `description`: One sentence about what the page shows and when you would reach for it. Describe purpose, not mechanism.
+- `mapbox:role`: What kind of page it is. Each role becomes a section in the catalog.
+- `mapbox:in-release-testing` (optional): Records that the page is loaded by `test/release/index.js`. That file is the authoritative list, so add the page there first.
+- `mapbox:issue` (optional): Link to the GitHub issue, if there is one.
+
+| role | the page is |
+|---|---|
+| `tool` | an instrument you open to debug or to get a job done: a stats or log readout, a test harness, a local-vs-released comparison, a deliberately blank starting point |
+| `feature` | a demonstration of a documented API, style property or behavior |
+| `env` | a page about build artifacts or host-environment integration |
+| `perf` | a throughput or stress page, read by eye |
+| `repro` | a page tied to one issue |
+
+```html
+<meta name="description" content="`map.getBounds()` drawn back onto the map as a polygon and refreshed on `rotateend` — where bounds go wrong under pitch and terrain.">
+<meta name="mapbox:role" content="feature">
+<meta name="mapbox:in-release-testing" content="true">
+```
+
+And for a repro page:
+
+```html
+<meta name="mapbox:issue" content="https://github.com/mapbox/mapbox-gl-js/issues/7517">
+```
+
+### Notes
+- Filenames are kebab-case: `camera-for-bounds.html`, not `cameraForBounds.html` or
+`camera_for_bounds.html`.
+- Name repro pages after the issue number and put them under `debug/repro/`. Add tests too, so the
+page can be retired once the fix is verified.
+- Consider whether the page really belongs in `debug/`. Do the tests already cover it? Will it still
+be interesting once your change lands? If you are unsure, leave it out.
 
 ## Creating a Standalone Build
 
@@ -73,7 +132,7 @@ A standalone build allows you to turn the contents of this repository into `mapb
 
 To create a standalone build, run
 ```bash
-npm run build-prod-min
+npm run build-prod
 npm run build-css
 ```
 
@@ -121,9 +180,29 @@ Here is a recommended way to get setup:
 6. Write code, open a PR from your branch when you're ready
 7. If you need to rebase your fork's PR branch onto main to resolve conflicts: `git fetch upstream`, `git rebase upstream/main` and force push to Github `git push --force origin your-branch`
 
+### Syncing with Mapbox Internal Codebase
+
+* We use [Copybara](https://github.com/google/copybara) to sync changes between this public GitHub repository and the Mapbox internal codebase
+* After your PR is approved and reviewed, the GL JS team manually merges it into the Mapbox internal codebase
+* Once merged internally, Copybara automatically syncs the changes back to this public repository
+* **Note:** Your PR will appear as "Closed" rather than "Merged" on GitHub after it has been merged internally. This is expected - the changes are included via our internal sync process
+* **PR Policy Check:** A required status check prevents direct merges to this repository. This is intentional - your PR will be reviewed here first, then imported and reviewed internally if approved. Changes are synced back to this repository after internal merge.
+
+```mermaid
+flowchart TB
+    A[New PR] --> B[Review]
+    B --> C[Approved]
+    C --> D[Merge to Internal]
+    D --> E[Copybara Sync]
+    E --> F[Public Repo]
+    F --> G[PR Closed]
+```
+
 ## Changelog Conventions
 
-`CHANGELOG.md` is a valuable document many people read. It contains a formatted, lightly editorialized history of changes in the project. Pull requests are the unit of change and are normally categorized and summarized when reviewed. The changelog is manually curated from the list of commits that go into a release.
+`CHANGELOG.md` is a valuable document many people read. It contains a formatted, lightly editorialized history of changes in the project. Pull requests are the unit of change and are normally categorized and summarized when reviewed. The `Unreleased` section is updated in each pull request and curated during release preparation.
+
+Every pull request must either add a top-level bullet to the `Unreleased` section of `CHANGELOG.md` or have the `skip_gl_js_changelog` label. The repo-wide `skip changelog` label also bypasses the check. CI enforces this requirement.
 
 What warrants a changelog entry?
 
@@ -133,7 +212,7 @@ What warrants a changelog entry?
 - Any documentation related changes *should not* have a changelog entry
 - Any regression change introduced and fixed within the same release *should not* have a changelog entry
 - Any internal refactoring, technical debt reduction, render test, unit test or benchmark related change *should not* have a changelog entry
-- Any PR labeled `skip changelog` *should not* have a changelog entry
+- Any PR labeled `skip_gl_js_changelog` or `skip changelog` *should not* have a changelog entry
 
 A changelog entry should:
 

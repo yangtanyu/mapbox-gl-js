@@ -6,7 +6,6 @@ import {
     UniformColor,
     UniformMatrix4f
 } from '../uniform_binding';
-import {extend} from '../../util/util';
 
 import type {mat4} from 'gl-matrix';
 import type Painter from '../painter';
@@ -14,7 +13,7 @@ import type {UniformValues} from '../uniform_binding';
 import type Context from '../../gl/context';
 import type {OverscaledTileID} from '../../source/tile_id';
 import type ResolvedImage from '../../style-spec/expression/types/resolved_image';
-import type {RenderColor} from "../../style-spec/util/color";
+import type {NonPremultipliedRenderColor} from "../../style-spec/util/color";
 import type {ImagePosition} from "../image_atlas";
 
 export type BackgroundUniformsType = {
@@ -64,9 +63,9 @@ const backgroundUniformValues = (
     matrix: mat4,
     emissiveStrength: number,
     opacity: number,
-    color: RenderColor,
+    color: NonPremultipliedRenderColor,
 ): UniformValues<BackgroundUniformsType> => ({
-    'u_matrix': matrix as Float32Array,
+    'u_matrix': matrix,
     'u_emissive_strength': emissiveStrength,
     'u_opacity': opacity,
     'u_color': color
@@ -85,7 +84,7 @@ const backgroundPatternUniformValues = (
         tileID: OverscaledTileID;
         tileSize: number;
     },
-): UniformValues<BackgroundPatternUniformsType> => extend(
+): UniformValues<BackgroundPatternUniformsType> => Object.assign(
     bgPatternUniformValues(image, scope, patternPosition, painter, isViewport, tile),
     {
         'u_matrix': matrix as Float32Array,

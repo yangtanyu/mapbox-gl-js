@@ -7,10 +7,9 @@ import type {PropertyValue, PossiblyEvaluatedPropertyValue} from '../style/prope
 import type {InterpolationType} from '../style-spec/expression/definitions/interpolate';
 import type {CanonicalTileID} from '../source/tile_id';
 import type {SymbolFeature} from '../data/bucket/symbol_bucket';
+import type {ImageId} from '../style-spec/expression/types/image_id';
 
-const SIZE_PACK_FACTOR = 128;
-
-export {getSizeData, evaluateSizeForFeature, evaluateSizeForZoom, SIZE_PACK_FACTOR};
+export const SIZE_PACK_FACTOR = 128;
 
 export type SizeData = {
     kind: 'constant';
@@ -48,7 +47,9 @@ export function getRasterizedIconSize(
     unevaluatedIconSize: PropertyValue<number, PossiblyEvaluatedPropertyValue<number>>,
     canonical: CanonicalTileID,
     zoom: number,
-    feature: SymbolFeature
+    feature: SymbolFeature,
+    worldview: string | undefined,
+    availableImages?: ImageId[]
 ) {
     if (sizeData.kind === 'camera') {
         return sizeData.maxSize;
@@ -56,28 +57,30 @@ export function getRasterizedIconSize(
 
     if (sizeData.kind === 'composite') {
         const maxZoomSize = unevaluatedIconSize
-            .possiblyEvaluate(new EvaluationParameters(sizeData.maxZoom), canonical)
-            .evaluate(feature, {}, canonical);
+            .possiblyEvaluate(new EvaluationParameters(sizeData.maxZoom, {worldview}), canonical, availableImages)
+            .evaluate(feature, {}, canonical, availableImages);
         const minZoomSize = unevaluatedIconSize
-            .possiblyEvaluate(new EvaluationParameters(sizeData.minZoom), canonical)
-            .evaluate(feature, {}, canonical);
+            .possiblyEvaluate(new EvaluationParameters(sizeData.minZoom, {worldview}), canonical, availableImages)
+            .evaluate(feature, {}, canonical, availableImages);
 
         return Math.max(maxZoomSize, minZoomSize);
     }
 
-    return unevaluatedIconSize.possiblyEvaluate(new EvaluationParameters(zoom)).evaluate(feature, {}, canonical);
+    return unevaluatedIconSize.possiblyEvaluate(new EvaluationParameters(zoom, {worldview}), canonical, availableImages).evaluate(feature, {}, canonical, availableImages);
 }
 
 // For {text,icon}-size, get the bucket-level data that will be needed by
 // the painter to set symbol-size-related uniforms
-function getSizeData(
+export function getSizeData(
     tileZoom: number,
     value: PropertyValue<number, PossiblyEvaluatedPropertyValue<number>>,
+    worldview: string | undefined,
+    availableImages?: ImageId[]
 ): SizeData {
     const {expression} = value;
 
     if (expression.kind === 'constant') {
-        const layoutSize = expression.evaluate(new EvaluationParameters(tileZoom + 1));
+        const layoutSize: number = expression.evaluate(new EvaluationParameters(tileZoom + 1, {worldview}), undefined, undefined, undefined, availableImages);
         return {kind: 'constant', layoutSize};
 
     } else if (expression.kind === 'source') {
@@ -88,14 +91,14 @@ function getSizeData(
 
         // calculate covering zoom stops for zoom-dependent values
         let lower = 0;
-        while (lower < zoomStops.length && zoomStops[lower] <= tileZoom) lower++;
+        while (lower < zoomStops.length && zoomStops[lower]! <= tileZoom) lower++;
         lower = Math.max(0, lower - 1);
         let upper = lower;
-        while (upper < zoomStops.length && zoomStops[upper] < tileZoom + 1) upper++;
+        while (upper < zoomStops.length && zoomStops[upper]! < tileZoom + 1) upper++;
         upper = Math.min(zoomStops.length - 1, upper);
 
-        const minZoom = zoomStops[lower];
-        const maxZoom = zoomStops[upper];
+        const minZoom = zoomStops[lower]!;
+        const maxZoom = zoomStops[upper]!;
 
         // We'd like to be able to use CameraExpression or CompositeExpression in these
         // return types rather than ExpressionSpecification, but the former are not
@@ -106,14 +109,14 @@ function getSizeData(
 
         // for camera functions, also save off the function values
         // evaluated at the covering zoom levels
-        const minSize = expression.evaluate(new EvaluationParameters(minZoom));
-        const maxSize = expression.evaluate(new EvaluationParameters(maxZoom));
+        const minSize: number = expression.evaluate(new EvaluationParameters(minZoom, {worldview}), undefined, undefined, undefined, availableImages);
+        const maxSize: number = expression.evaluate(new EvaluationParameters(maxZoom, {worldview}), undefined, undefined, undefined, availableImages);
 
         return {kind: 'camera', minZoom, maxZoom, minSize, maxSize, interpolationType};
     }
 }
 
-function evaluateSizeForFeature(
+export function evaluateSizeForFeature(
     sizeData: SizeData,
     {
         uSize,
@@ -135,12 +138,12 @@ function evaluateSizeForFeature(
     return uSize;
 }
 
-function evaluateSizeForZoom(sizeData: SizeData, zoom: number, scaleFactor: number = 1): InterpolatedSize {
+export function evaluateSizeForZoom(sizeData: SizeData, zoom: number): InterpolatedSize {
     let uSizeT = 0;
     let uSize = 0;
 
     if (sizeData.kind === 'constant') {
-        uSize = sizeData.layoutSize * scaleFactor;
+        uSize = sizeData.layoutSize;
 
     } else if (sizeData.kind !== 'source') {
         const {interpolationType, minZoom, maxZoom} = sizeData;
@@ -154,9 +157,9 @@ function evaluateSizeForZoom(sizeData: SizeData, zoom: number, scaleFactor: numb
             Interpolate.interpolationFactor(interpolationType, zoom, minZoom, maxZoom), 0, 1);
 
         if (sizeData.kind === 'camera') {
-            uSize = interpolate(sizeData.minSize, sizeData.maxSize, t) * scaleFactor;
+            uSize = interpolate(sizeData.minSize, sizeData.maxSize, t);
         } else {
-            uSizeT = t * scaleFactor;
+            uSizeT = t;
         }
     }
 

@@ -3,7 +3,11 @@
   "metadata": {
     "test": {
       "width": 64,
-      "height": 64
+      "height": 64,
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.00416},
+        {"platform-tag-contains": "native-android", "threshold": 0.0055}
+      ]
     }
   },
   "bearing": 45,

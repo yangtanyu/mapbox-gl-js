@@ -1,7 +1,9 @@
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-nocheck
-import {describe, test, expect, waitFor, vi} from '../../util/vitest';
+import {describe, test, expect, waitFor, vi, beforeAll} from '../../util/vitest';
 import SourceCache from '../../../src/source/source_cache';
 import {create, setType} from '../../../src/source/source';
+import {ensureSourceType} from '../../../src/source/lazy_source_types';
 import Tile from '../../../src/source/tile';
 import {QueryGeometry} from '../../../src/style/query_geometry';
 import {OverscaledTileID} from '../../../src/source/tile_id';
@@ -9,8 +11,11 @@ import Transform from '../../../src/geo/transform';
 import LngLat from '../../../src/geo/lng_lat';
 import Point from '@mapbox/point-geometry';
 import {Event, ErrorEvent, Evented} from '../../../src/util/evented';
-import {extend} from '../../../src/util/util';
 import browser from '../../../src/util/browser';
+import RasterArrayTileSource from '../../../src/source/raster_array_tile_source.js';
+
+import type Dispatcher from '../../../src/util/dispatcher';
+import type {Map as MapboxMap} from '../../../src/ui/map';
 
 // Add a mocked source type for use in these tests
 function MockSourceType(id, sourceOptions, _dispatcher, eventedParent) {
@@ -19,29 +24,40 @@ function MockSourceType(id, sourceOptions, _dispatcher, eventedParent) {
     class SourceMock extends Evented {
         constructor() {
             super();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
             this.id = id;
             this.minzoom = 0;
             this.maxzoom = 22;
-            extend(this, sourceOptions);
+            Object.assign(this, sourceOptions);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
             this.setEventedParent(eventedParent);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             if (sourceOptions.hasTile) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                 this.hasTile = sourceOptions.hasTile;
             }
         }
         loadTile(tile, callback) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             if (sourceOptions.expires) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
                 tile.setExpiryData({
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     expires: sourceOptions.expires
                 });
             }
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
             setTimeout(callback, 0);
         }
         loaded() {
             return true;
         }
         onAdd() {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             if (sourceOptions.noLoad) return;
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             if (sourceOptions.error) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
                 this.fire(new ErrorEvent(sourceOptions.error));
             } else {
                 this.fire(new Event('data', {dataType: 'source', sourceDataType: 'metadata'}));
@@ -59,19 +75,50 @@ function MockSourceType(id, sourceOptions, _dispatcher, eventedParent) {
 setType('mock-source-type', MockSourceType);
 
 export function createSourceCache(options, used) {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
     const spec = options || {};
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
     spec['minzoom'] = spec['minzoom'] || 0;
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
     spec['maxzoom'] = spec['maxzoom'] || 14;
 
     const eventedParent = new Evented();
-    const sc = new SourceCache('id', create('id', extend({
-        tileSize: 512,
-        type: 'mock-source-type'
-    }, spec), /* dispatcher */ {}, eventedParent));
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+    const sc = new SourceCache('id', create('id', {tileSize: 512,
+        type: 'mock-source-type', ...spec}, /* dispatcher */ {}, eventedParent));
     sc.used = typeof used === 'boolean' ? used : true;
     sc.transform = new Transform();
     sc.map = {painter: {transform: sc.transform}};
     return {sourceCache: sc, eventedParent};
+}
+
+function createRasterArrayTileSource() {
+    const source = new RasterArrayTileSource(
+        'test-id',
+        {type: 'raster-array', tileSize: 512},
+        {send() {}, getActor() { return {send() {}}; }} as unknown as Dispatcher,
+        new Evented()
+    );
+
+    source.map = {
+        triggerRepaint: vi.fn(),
+        painter: {_terrain: null},
+        style: {getSourceCache: () => null},
+    } as unknown as MapboxMap;
+
+    return source;
+}
+
+function createRasterArrayTileSourceCache(used) {
+
+    const source = createRasterArrayTileSource();
+    const sc = new SourceCache('test-id', source);
+
+    sc.used = typeof used === 'boolean' ? used : true;
+    sc.transform = new Transform();
+    sc.map = {painter: {transform: sc.transform}};
+    return sc;
+
 }
 
 describe('SourceCache#addTile', () => {
@@ -79,7 +126,9 @@ describe('SourceCache#addTile', () => {
         const tileID = new OverscaledTileID(0, 0, 0, 0, 0);
         const {sourceCache} = createSourceCache({
             loadTile(tile) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(tile.tileID).toEqual(tileID);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(tile.uses).toEqual(0);
             }
         });
@@ -93,7 +142,9 @@ describe('SourceCache#addTile', () => {
 
         await new Promise(resolve => {
             eventedParent.on("dataloading", (data) => {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(data.tile.tileID).toEqual(tileID);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(data.tile.uses).toEqual(1);
                 resolve();
             });
@@ -115,7 +166,9 @@ describe('SourceCache#addTile', () => {
                         resolve();
                     });
                     updateFeaturesSpy = vi.spyOn(tile, 'refreshFeatureState');
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     tile.state = 'loaded';
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                     callback();
                 }
             });
@@ -131,8 +184,10 @@ describe('SourceCache#addTile', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
                 load++;
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -156,7 +211,9 @@ describe('SourceCache#addTile', () => {
 
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -182,7 +239,7 @@ describe('SourceCache#addTile', () => {
 
         const {sourceCache} = createSourceCache();
         sourceCache._setTileReloadTimer = (id) => {
-            sourceCache._timers[id] = setTimeout(() => {}, 0);
+            sourceCache._timers.set(id, setTimeout(() => {}, 0));
         };
         sourceCache._loadTile = (tile, callback) => {
             tile.state = 'loaded';
@@ -197,23 +254,47 @@ describe('SourceCache#addTile', () => {
         sourceCache.updateCacheSize(tr);
 
         const id = tileID.key;
-        expect(sourceCache._timers[id]).toBeFalsy();
+        expect(sourceCache._timers.get(id)).toBeFalsy();
         expect(sourceCache._cache.has(tileID)).toBeFalsy();
 
         sourceCache._addTile(tileID);
 
-        expect(sourceCache._timers[id]).toBeTruthy();
+        expect(sourceCache._timers.get(id)).toBeTruthy();
         expect(sourceCache._cache.has(tileID)).toBeFalsy();
 
         sourceCache._removeTile(tileID.key);
 
-        expect(sourceCache._timers[id]).toBeFalsy();
+        expect(sourceCache._timers.get(id)).toBeFalsy();
         expect(sourceCache._cache.has(tileID)).toBeTruthy();
 
         sourceCache._addTile(tileID);
 
-        expect(sourceCache._timers[id]).toBeTruthy();
+        expect(sourceCache._timers.get(id)).toBeTruthy();
         expect(sourceCache._cache.has(tileID)).toBeFalsy();
+    });
+
+    test('resets placement visibility on a tile returning from the cache', () => {
+        const tileID = new OverscaledTileID(0, 0, 0, 0, 0);
+        const {sourceCache} = createSourceCache();
+        sourceCache._loadTile = (tile, callback) => {
+            tile.state = 'loaded';
+            callback();
+        };
+
+        const tr = new Transform();
+        tr.width = 512;
+        tr.height = 512;
+        sourceCache.updateCacheSize(tr);
+
+        const tile = sourceCache._addTile(tileID);
+        const resetPlacementVisibilitySpy = vi.spyOn(tile, 'resetPlacementVisibility');
+
+        sourceCache._removeTile(tileID.key);
+        expect(sourceCache._cache.has(tileID)).toBeTruthy();
+
+        sourceCache._addTile(tileID);
+
+        expect(resetPlacementVisibilitySpy).toHaveBeenCalledOnce();
     });
 
     test('does not reuse wrapped tile', () => {
@@ -223,8 +304,10 @@ describe('SourceCache#addTile', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
                 load++;
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -256,8 +339,8 @@ describe('SourceCache#addTile', () => {
             const id = tileIDs[i];
             const key = id.key;
 
-            expect(sourceCache._tiles[key]).toBeTruthy();
-            expect(sourceCache._tiles[key].tileID).toEqual(id);
+            expect(sourceCache._tiles.get(key)).toBeTruthy();
+            expect(sourceCache._tiles.get(key).tileID).toEqual(id);
         }
     }
     );
@@ -270,13 +353,14 @@ describe('SourceCache#removeTile', () => {
         sourceCache._addTile(tileID);
         await waitFor(eventedParent, "data");
         sourceCache._removeTile(tileID.key);
-        expect(sourceCache._tiles[tileID.key]).toBeFalsy();
+        expect(sourceCache._tiles.get(tileID.key)).toBeFalsy();
     });
 
     test('caches (does not unload) loaded tile', () => {
         const tileID = new OverscaledTileID(0, 0, 0, 0, 0);
         const {sourceCache} = createSourceCache({
             loadTile(tile) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
             },
             unloadTile() {
@@ -300,10 +384,12 @@ describe('SourceCache#removeTile', () => {
 
         const {sourceCache} = createSourceCache({
             abortTile(tile) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(tile.tileID).toEqual(tileID);
                 abort++;
             },
             unloadTile(tile) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(tile.tileID).toEqual(tileID);
                 unload++;
             }
@@ -316,6 +402,75 @@ describe('SourceCache#removeTile', () => {
         expect(unload).toEqual(1);
     });
 
+    test('does not set reload timer for aborted tile', () => {
+        const tileID = new OverscaledTileID(0, 0, 0, 0, 0);
+        let loadCallback;
+
+        const {sourceCache} = createSourceCache({
+            loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
+                tile.setExpiryData({expires: new Date(Date.now() + 3600 * 1000).toUTCString()});
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+                loadCallback = callback;
+            }
+        });
+
+        sourceCache._addTile(tileID);
+        sourceCache._removeTile(tileID.key);
+        loadCallback(null);
+
+        expect(sourceCache._timers.get(tileID.key)).toBeFalsy();
+    });
+
+    // Loads a tile, starts an expiry reload that never finishes, then removes the tile
+    // so that it goes into a zero-sized cache and is evicted straight away.
+    function evictTileWithReloadInFlight(sourceOptions) {
+        const tileID = new OverscaledTileID(0, 0, 0, 0, 0);
+        let reloadCallback;
+
+        const {sourceCache} = createSourceCache({
+            maxTileCacheSize: 0,
+            loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
+                tile.setExpiryData({expires: new Date(Date.now() + 3600 * 1000).toUTCString()});
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+                if (tile.state === 'loading') {
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+                    tile.state = 'loaded';
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
+                    callback(null);
+                } else {
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+                    reloadCallback = callback;
+                }
+            },
+            ...sourceOptions
+        });
+        sourceCache.updateCacheSize(sourceCache.transform);
+
+        sourceCache._addTile(tileID);
+        sourceCache._reloadTile(tileID.key, 'expired');
+        sourceCache._removeTile(tileID.key);
+
+        return {sourceCache, tileID, reloadCallback};
+    }
+
+    test('aborts the in-flight reload of a tile evicted from the cache', () => {
+        let abort = 0;
+        evictTileWithReloadInFlight({
+            abortTile() { abort++; }
+        });
+
+        expect(abort).toEqual(1);
+    });
+
+    test('does not set reload timer when the reload of an evicted tile finishes late', () => {
+        const {sourceCache, tileID, reloadCallback} = evictTileWithReloadInFlight();
+        reloadCallback(null);
+
+        expect(sourceCache._timers.get(tileID.key)).toBeFalsy();
+    });
+
     test('_tileLoaded after _removeTile skips tile.added', () => {
         const tileID = new OverscaledTileID(0, 0, 0, 0, 0);
 
@@ -323,6 +478,7 @@ describe('SourceCache#removeTile', () => {
             loadTile(tile, callback) {
                 // tile.added = t.notOk();
                 sourceCache._removeTile(tileID.key);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -399,7 +555,8 @@ describe('SourceCache / Source lifecycle', () => {
         transform.resize(511, 511);
         transform.zoom = 0;
         const {sourceCache, eventedParent} = createSourceCache({
-            loadTile (tile, callback) {
+            loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback("error");
             }
         });
@@ -424,8 +581,11 @@ describe('SourceCache / Source lifecycle', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(tile.tileID.key).toBe(expected.shift());
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -449,10 +609,12 @@ describe('SourceCache / Source lifecycle', () => {
         transform.zoom = 1;
 
         const {sourceCache, eventedParent} = createSourceCache({
-            loadTile (tile, callback) {
+            loadTile(tile, callback) {
                 // this transform will try to load the four tiles at z1 and a single z0 tile
                 // we only expect _reloadTile to be called with the 'loaded' z0 tile
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = tile.tileID.canonical.z === 1 ? 'errored' : 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -466,7 +628,7 @@ describe('SourceCache / Source lifecycle', () => {
         });
         sourceCache.getSource().onAdd();
         // we expect the source cache to have five tiles, but only to have reloaded one
-        expect(Object.keys(sourceCache._tiles).length).toEqual(5);
+        expect(sourceCache._tiles.size).toEqual(5);
         expect(reloadTileSpy).toHaveBeenCalledTimes(1);
     });
 });
@@ -516,6 +678,7 @@ describe('SourceCache#update', () => {
         transform.zoom = 1;
 
         const {sourceCache, eventedParent} = createSourceCache({
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             hasTile: (coord) => (coord.canonical.x !== 0)
         });
         await new Promise(resolve => {
@@ -540,7 +703,9 @@ describe('SourceCache#update', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile: (tile, callback) => {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback(null);
             }
         });
@@ -576,7 +741,9 @@ describe('SourceCache#update', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = (tile.tileID.key === new OverscaledTileID(0, 0, 0, 0, 0).key) ? 'loaded' : 'loading';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -612,6 +779,7 @@ describe('SourceCache#update', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = (tile.tileID.key === new OverscaledTileID(0, 1, 0, 0, 0).key) ? 'loaded' : 'loading';
             }
         });
@@ -646,14 +814,19 @@ describe('SourceCache#update', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.timeAdded = Infinity;
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
                 tile.registerFadeDuration(100);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
 
         sourceCache._source.type = 'raster';
+        sourceCache._supportsFading = true;
         await new Promise(resolve => {
             eventedParent.on('data', (e) => {
                 if (e.sourceDataType === 'metadata') {
@@ -688,14 +861,19 @@ describe('SourceCache#update', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.timeAdded = Infinity;
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
                 tile.registerFadeDuration(100);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
 
         sourceCache._source.type = 'raster';
+        sourceCache._supportsFading = true;
         await new Promise(resolve => {
             eventedParent.on('data', (e) => {
                 if (e.sourceDataType === 'metadata') {
@@ -729,14 +907,19 @@ describe('SourceCache#update', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.timeAdded = Infinity;
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
                 tile.registerFadeDuration(100);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
 
         sourceCache._source.type = 'raster';
+        sourceCache._supportsFading = true;
 
         await new Promise(resolve => {
             eventedParent.on('data', (e) => {
@@ -749,7 +932,7 @@ describe('SourceCache#update', () => {
                     transform.zoom = 1;
                     sourceCache.update(transform);
 
-                    expect(sourceCache._coveredTiles[(new OverscaledTileID(0, 0, 0, 0, 0).key)]).toEqual(true);
+                    expect(sourceCache._coveredTiles.has(new OverscaledTileID(0, 0, 0, 0, 0).key)).toEqual(true);
                     resolve();
                 }
             });
@@ -764,13 +947,17 @@ describe('SourceCache#update', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.timeAdded = Date.now();
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
 
         sourceCache._source.type = 'raster';
+        sourceCache._supportsFading = true;
 
         await new Promise(resolve => {
             eventedParent.on('data', (e) => {
@@ -801,14 +988,19 @@ describe('SourceCache#update', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.timeAdded = browser.now();
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.fadeEndTime = browser.now() + fadeTime;
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
 
         sourceCache._source.type = 'raster';
+        sourceCache._supportsFading = true;
 
         await new Promise(resolve => {
             eventedParent.on('data', (e) => {
@@ -847,7 +1039,9 @@ describe('SourceCache#update', () => {
         const {sourceCache, eventedParent} = createSourceCache({
             reparseOverscaled: true,
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = tile.tileID.overscaledZ === 16 ? 'loaded' : 'loading';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -914,7 +1108,9 @@ describe('SourceCache#_updateRetainedTiles', () => {
         const stateCache: Record<string, any> = {};
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                 tile.state = stateCache[tile.tileID.key] || 'errored';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -930,14 +1126,16 @@ describe('SourceCache#_updateRetainedTiles', () => {
     test('retains all loaded children ', () => {
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'errored';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
 
         const idealTile = new OverscaledTileID(3, 0, 3, 1, 2);
-        sourceCache._tiles[idealTile.key] = new Tile(idealTile);
-        sourceCache._tiles[idealTile.key].state = 'errored';
+        sourceCache._tiles.set(idealTile.key, new Tile(idealTile));
+        sourceCache._tiles.get(idealTile.key).state = 'errored';
 
         const loadedChildren = [
             new OverscaledTileID(4, 0, 4, 2, 4),
@@ -950,12 +1148,12 @@ describe('SourceCache#_updateRetainedTiles', () => {
         ];
 
         for (const t of loadedChildren) {
-            sourceCache._tiles[t.key] = new Tile(t);
-            sourceCache._tiles[t.key].state = 'loaded';
+            sourceCache._tiles.set(t.key, new Tile(t));
+            sourceCache._tiles.get(t.key).state = 'loaded';
         }
 
         const retained = sourceCache._updateRetainedTiles([idealTile]);
-        expect(Object.keys(retained).sort().map(n => Number.parseInt(n, 10))).toEqual([
+        expect(Array.from(retained.keys()).sort()).toEqual([
             // parents are requested because ideal ideal tile is not completely covered by
             // loaded child tiles
             new OverscaledTileID(0, 0, 0, 0, 0),
@@ -970,7 +1168,9 @@ describe('SourceCache#_updateRetainedTiles', () => {
             minzoom: 2,
             maxzoom: 5,
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'errored';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -981,8 +1181,8 @@ describe('SourceCache#_updateRetainedTiles', () => {
             new OverscaledTileID(3, 0, 3, 1, 2)
         ];
         for (const t of idealTiles) {
-            sourceCache._tiles[t.key] = new Tile(t);
-            sourceCache._tiles[t.key].state = 'errored';
+            sourceCache._tiles.set(t.key, new Tile(t));
+            sourceCache._tiles.get(t.key).state = 'errored';
         }
 
         const loadedChildren = [
@@ -1010,8 +1210,8 @@ describe('SourceCache#_updateRetainedTiles', () => {
         ];
 
         for (const t of loadedChildren) {
-            sourceCache._tiles[t.key] = new Tile(t);
-            sourceCache._tiles[t.key].state = 'loaded';
+            sourceCache._tiles.set(t.key, new Tile(t));
+            sourceCache._tiles.get(t.key).state = 'loaded';
         }
 
         const retained = sourceCache._updateRetainedTiles(idealTiles);
@@ -1027,7 +1227,7 @@ describe('SourceCache#_updateRetainedTiles', () => {
             ].map(t => t.key).includes(t.key);
         });
 
-        expect(Object.keys(retained).sort().map(n => Number.parseInt(n, 10))).toEqual([
+        expect(Array.from(retained.keys()).sort()).toEqual([
             // parents are requested up to minzoom because ideal tiles are not
             // completely covered by loaded child tiles
             new OverscaledTileID(2, 0, 2, 0, 1),
@@ -1040,7 +1240,9 @@ describe('SourceCache#_updateRetainedTiles', () => {
         const stateCache: Record<string, any> = {};
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                 tile.state = stateCache[tile.tileID.key] || 'errored';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -1058,14 +1260,14 @@ describe('SourceCache#_updateRetainedTiles', () => {
 
         // retained tiles include all ideal tiles and any parents that were loaded to cover
         // non-existant tiles
-        expect(retained).toEqual({
+        expect(retained).toEqual(new Map([
             // 1/0/1
-            '1040': new OverscaledTileID(1, 0, 1, 0, 1),
+            [1040, new OverscaledTileID(1, 0, 1, 0, 1)],
             // 1/1/1
-            '1552': new OverscaledTileID(1, 0, 1, 1, 1),
+            [1552, new OverscaledTileID(1, 0, 1, 1, 1)],
             // parent
-            '0': new OverscaledTileID(0, 0, 0, 0, 0)
-        });
+            [0, new OverscaledTileID(0, 0, 0, 0, 0)],
+        ]));
         addTileSpy.mockRestore();
         getTileSpy.mockRestore();
     }
@@ -1074,17 +1276,19 @@ describe('SourceCache#_updateRetainedTiles', () => {
     test('don\'t use wrong parent tile', () => {
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'errored';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
 
         const idealTile = new OverscaledTileID(2, 0, 2, 0, 0);
-        sourceCache._tiles[idealTile.key] = new Tile(idealTile);
-        sourceCache._tiles[idealTile.key].state = 'errored';
+        sourceCache._tiles.set(idealTile.key, new Tile(idealTile));
+        sourceCache._tiles.get(idealTile.key).state = 'errored';
 
-        sourceCache._tiles[new OverscaledTileID(1, 0, 1, 1, 0).key] = new Tile(new OverscaledTileID(1, 0, 1, 1, 0));
-        sourceCache._tiles[new OverscaledTileID(1, 0, 1, 1, 0).key].state = 'loaded';
+        sourceCache._tiles.set(new OverscaledTileID(1, 0, 1, 1, 0).key, new Tile(new OverscaledTileID(1, 0, 1, 1, 0)));
+        sourceCache._tiles.get(new OverscaledTileID(1, 0, 1, 1, 0).key).state = 'loaded';
 
         const addTileSpy = vi.spyOn(sourceCache, '_addTile');
         const getTileSpy = vi.spyOn(sourceCache, 'getTile');
@@ -1111,16 +1315,18 @@ describe('SourceCache#_updateRetainedTiles', () => {
     test('use parent tile when ideal tile is not loaded', () => {
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loading';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
         const idealTile = new OverscaledTileID(1, 0, 1, 0, 1);
         const parentTile = new OverscaledTileID(0, 0, 0, 0, 0);
-        sourceCache._tiles[idealTile.key] = new Tile(idealTile);
-        sourceCache._tiles[idealTile.key].state = 'loading';
-        sourceCache._tiles[parentTile.key] = new Tile(parentTile);
-        sourceCache._tiles[parentTile.key].state = 'loaded';
+        sourceCache._tiles.set(idealTile.key, new Tile(idealTile));
+        sourceCache._tiles.get(idealTile.key).state = 'loading';
+        sourceCache._tiles.set(parentTile.key, new Tile(parentTile));
+        sourceCache._tiles.get(parentTile.key).state = 'loaded';
 
         const addTileSpy = vi.spyOn(sourceCache, '_addTile');
         const getTileSpy = vi.spyOn(sourceCache, 'getTile');
@@ -1132,25 +1338,25 @@ describe('SourceCache#_updateRetainedTiles', () => {
             new OverscaledTileID(0, 0, 0, 0, 0), // found
         ]);
 
-        expect(retained).toEqual({
+        expect(retained).toEqual(new Map([
             // parent of ideal tile 0/0/0
-            '0' : new OverscaledTileID(0, 0, 0, 0, 0),
+            [0, new OverscaledTileID(0, 0, 0, 0, 0)],
             // ideal tile id 1/0/1
-            '1040' : new OverscaledTileID(1, 0, 1, 0, 1)
-        });
+            [1040, new OverscaledTileID(1, 0, 1, 0, 1)],
+        ]));
 
         addTileSpy.mockClear();
         getTileSpy.mockClear();
 
         // now make sure we don't retain the parent tile when the ideal tile is loaded
-        sourceCache._tiles[idealTile.key].state = 'loaded';
+        sourceCache._tiles.get(idealTile.key).state = 'loaded';
         const retainedLoaded = sourceCache._updateRetainedTiles([idealTile]);
 
         expect(getTileSpy).not.toHaveBeenCalled();
-        expect(retainedLoaded).toEqual({
+        expect(retainedLoaded).toEqual(new Map([
             // only ideal tile retained
-            '1040' : new OverscaledTileID(1, 0, 1, 0, 1)
-        });
+            [1040, new OverscaledTileID(1, 0, 1, 0, 1)],
+        ]));
 
         addTileSpy.mockRestore();
         getTileSpy.mockRestore();
@@ -1159,7 +1365,9 @@ describe('SourceCache#_updateRetainedTiles', () => {
     test('don\'t load parent if all immediate children are loaded', () => {
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loading';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -1167,29 +1375,31 @@ describe('SourceCache#_updateRetainedTiles', () => {
         const idealTile = new OverscaledTileID(2, 0, 2, 1, 1);
         const loadedTiles = [new OverscaledTileID(3, 0, 3, 2, 2), new OverscaledTileID(3, 0, 3, 3, 2), new OverscaledTileID(3, 0, 3, 2, 3), new OverscaledTileID(3, 0, 3, 3, 3)];
         loadedTiles.forEach((t) => {
-            sourceCache._tiles[t.key] = new Tile(t);
-            sourceCache._tiles[t.key].state = 'loaded';
+            sourceCache._tiles.set(t.key, new Tile(t));
+            sourceCache._tiles.get(t.key).state = 'loaded';
         });
 
         const getTileSpy = vi.spyOn(sourceCache, 'getTile');
         const retained = sourceCache._updateRetainedTiles([idealTile]);
         // parent tile isn't requested because all covering children are loaded
         expect(getTileSpy.mock.calls.length).toEqual(0);
-        expect(Object.keys(retained).map(n => Number.parseInt(n, 10))).toEqual([idealTile.key].concat(loadedTiles.map(t => t.key)));
+        expect(Array.from(retained.keys())).toEqual([idealTile.key].concat(loadedTiles.map(t => t.key)));
     });
 
     test('prefer loaded child tiles to parent tiles', () => {
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loading';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
         const idealTile = new OverscaledTileID(1, 0, 1, 0, 0);
         const loadedTiles = [new OverscaledTileID(0, 0, 0, 0, 0), new OverscaledTileID(2, 0, 2, 0, 0)];
         loadedTiles.forEach((t) => {
-            sourceCache._tiles[t.key] = new Tile(t);
-            sourceCache._tiles[t.key].state = 'loaded';
+            sourceCache._tiles.set(t.key, new Tile(t));
+            sourceCache._tiles.get(t.key).state = 'loaded';
         });
 
         const getTileSpy = vi.spyOn(sourceCache, 'getTile');
@@ -1199,34 +1409,36 @@ describe('SourceCache#_updateRetainedTiles', () => {
             new OverscaledTileID(0, 0, 0, 0, 0)
         ]);
 
-        expect(retained).toEqual({
+        expect(retained).toEqual(new Map([
             // parent of ideal tile (0, 0, 0) (only partially covered by loaded child
             // tiles, so we still need to load the parent)
-            '0' : new OverscaledTileID(0, 0, 0, 0, 0),
+            [0, new OverscaledTileID(0, 0, 0, 0, 0)],
             // ideal tile id (1, 0, 0)
-            '16' : new OverscaledTileID(1, 0, 1, 0, 0),
+            [16, new OverscaledTileID(1, 0, 1, 0, 0)],
             // loaded child tile (2, 0, 0)
-            '32': new OverscaledTileID(2, 0, 2, 0, 0)
-        });
+            [32, new OverscaledTileID(2, 0, 2, 0, 0)],
+        ]));
 
         getTileSpy.mockRestore();
         // remove child tile and check that it only uses parent tile
-        delete sourceCache._tiles['32'];
+        sourceCache._tiles.delete(32);
         retained = sourceCache._updateRetainedTiles([idealTile]);
 
-        expect(retained).toEqual({
+        expect(retained).toEqual(new Map([
             // parent of ideal tile (0, 0, 0) (only partially covered by loaded child
             // tiles, so we still need to load the parent)
-            '0' : new OverscaledTileID(0, 0, 0, 0, 0),
+            [0, new OverscaledTileID(0, 0, 0, 0, 0)],
             // ideal tile id (1, 0, 0)
-            '16' : new OverscaledTileID(1, 0, 1, 0, 0)
-        });
+            [16, new OverscaledTileID(1, 0, 1, 0, 0)],
+        ]));
     });
 
     test('don\'t use tiles below minzoom', () => {
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loading';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             },
             minzoom: 2
@@ -1234,8 +1446,8 @@ describe('SourceCache#_updateRetainedTiles', () => {
         const idealTile = new OverscaledTileID(2, 0, 2, 0, 0);
         const loadedTiles = [new OverscaledTileID(1, 0, 1, 0, 0)];
         loadedTiles.forEach((t) => {
-            sourceCache._tiles[t.key] = new Tile(t);
-            sourceCache._tiles[t.key].state = 'loaded';
+            sourceCache._tiles.set(t.key, new Tile(t));
+            sourceCache._tiles.get(t.key).state = 'loaded';
         });
 
         const getTileSpy = vi.spyOn(sourceCache, 'getTile');
@@ -1243,10 +1455,10 @@ describe('SourceCache#_updateRetainedTiles', () => {
 
         expect(getTileSpy.mock.calls.map((c) => { return c[0]; })).toEqual([]);
 
-        expect(retained).toEqual({
+        expect(retained).toEqual(new Map([
             // ideal tile id (2, 0, 0)
-            '32' : new OverscaledTileID(2, 0, 2, 0, 0)
-        });
+            [32, new OverscaledTileID(2, 0, 2, 0, 0)],
+        ]));
 
         getTileSpy.mockRestore();
     });
@@ -1254,7 +1466,9 @@ describe('SourceCache#_updateRetainedTiles', () => {
     test('use overzoomed tile above maxzoom', () => {
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loading';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             },
             maxzoom: 2
@@ -1272,10 +1486,10 @@ describe('SourceCache#_updateRetainedTiles', () => {
             new OverscaledTileID(0, 0, 0, 0, 0)
         ]);
 
-        expect(retained).toEqual({
+        expect(retained).toEqual(new Map([
             // ideal tile id (2, 0, 0)
-            '32' : new OverscaledTileID(2, 0, 2, 0, 0)
-        });
+            [32, new OverscaledTileID(2, 0, 2, 0, 0)],
+        ]));
 
         getTileSpy.mockRestore();
     });
@@ -1283,7 +1497,9 @@ describe('SourceCache#_updateRetainedTiles', () => {
     test('dont\'t ascend multiple times if a tile is not found', () => {
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loading';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -1307,8 +1523,8 @@ describe('SourceCache#_updateRetainedTiles', () => {
 
         const loadedTiles = [new OverscaledTileID(4, 0, 4, 0, 0)];
         loadedTiles.forEach((t) => {
-            sourceCache._tiles[t.key] = new Tile(t);
-            sourceCache._tiles[t.key].state = 'loaded';
+            sourceCache._tiles.set(t.key, new Tile(t));
+            sourceCache._tiles.get(t.key).state = 'loaded';
         });
 
         sourceCache._updateRetainedTiles(idealTiles);
@@ -1326,21 +1542,23 @@ describe('SourceCache#_updateRetainedTiles', () => {
     test('adds correct leaded parent tiles for overzoomed tiles', () => {
         const {sourceCache} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loading';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             },
             maxzoom: 7
         });
         const loadedTiles = [new OverscaledTileID(7, 0, 7, 0, 0), new OverscaledTileID(7, 0, 7, 1, 0)];
         loadedTiles.forEach((t) => {
-            sourceCache._tiles[t.key] = new Tile(t);
-            sourceCache._tiles[t.key].state = 'loaded';
+            sourceCache._tiles.set(t.key, new Tile(t));
+            sourceCache._tiles.get(t.key).state = 'loaded';
         });
 
         const idealTiles = [new OverscaledTileID(8, 0, 7, 0, 0), new OverscaledTileID(8, 0, 7, 1, 0)];
         const retained = sourceCache._updateRetainedTiles(idealTiles);
 
-        expect(Uint32Array.from(Object.keys(retained)).sort()).toEqual(Uint32Array.from([
+        expect(Uint32Array.from(retained.keys()).sort()).toEqual(Uint32Array.from([
             new OverscaledTileID(7, 0, 7, 1, 0).key,
             new OverscaledTileID(8, 0, 7, 1, 0).key,
             new OverscaledTileID(8, 0, 7, 0, 0).key,
@@ -1357,10 +1575,12 @@ describe('SourceCache#clearTiles', () => {
 
         const {sourceCache} = createSourceCache({
             abortTile(tile) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(tile.tileID).toEqual(coord);
                 abort++;
             },
             unloadTile(tile) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(tile.tileID).toEqual(coord);
                 unload++;
             }
@@ -1390,7 +1610,9 @@ describe('SourceCache#tilesIn', () => {
 
     function round(queryGeometry) {
         return {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             min: queryGeometry.min.round(),
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             max: queryGeometry.max.round()
         };
     }
@@ -1403,8 +1625,11 @@ describe('SourceCache#tilesIn', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.additionalRadius = 0;
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             }
         });
@@ -1430,11 +1655,11 @@ describe('SourceCache#tilesIn', () => {
 
                     expect(tiles[0].tile.tileID.key).toEqual(16);
                     expect(tiles[0].tile.tileSize).toEqual(512);
-                    expect(round(tiles[0].bufferedTilespaceBounds)).toStrictEqual({min: {x: 4080, y: 4034}, max: {x:8192, y: 8162}});
+                    expect(round(tiles[0].bufferedTilespaceBounds)).toStrictEqual({min: new Point(4080, 4034), max: new Point(8192, 8162)});
 
                     expect(tiles[1].tile.tileID.key).toEqual(528);
                     expect(tiles[1].tile.tileSize).toEqual(512);
-                    expect(round(tiles[1].bufferedTilespaceBounds)).toStrictEqual({min: {x: 0, y: 4034}, max: {x: 4112, y: 8162}});
+                    expect(round(tiles[1].bufferedTilespaceBounds)).toStrictEqual({min: new Point(0, 4034), max: new Point(4112, 8162)});
 
                     resolve();
                 }
@@ -1446,8 +1671,11 @@ describe('SourceCache#tilesIn', () => {
     test('reparsed overscaled tiles', async () => {
         const {sourceCache, eventedParent} = createSourceCache({
             loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.additionalRadius = 0;
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback();
             },
             reparseOverscaled: true,
@@ -1481,11 +1709,11 @@ describe('SourceCache#tilesIn', () => {
 
                     expect(tiles[0].tile.tileID.key).toEqual(17);
                     expect(tiles[0].tile.tileSize).toEqual(1024);
-                    expect(round(tiles[0].bufferedTilespaceBounds)).toStrictEqual({min: {x: 4088, y: 4042}, max: {x:8192, y: 8154}});
+                    expect(round(tiles[0].bufferedTilespaceBounds)).toStrictEqual({min: new Point(4088, 4042), max: new Point(8192, 8154)});
 
                     expect(tiles[1].tile.tileID.key).toEqual(529);
                     expect(tiles[1].tile.tileSize).toEqual(1024);
-                    expect(round(tiles[1].bufferedTilespaceBounds)).toStrictEqual({min: {x: 0, y: 4042}, max: {x: 4104, y: 8154}});
+                    expect(round(tiles[1].bufferedTilespaceBounds)).toStrictEqual({min: new Point(0, 4042), max: new Point(4104, 8154)});
 
                     resolve();
                 }
@@ -1496,6 +1724,7 @@ describe('SourceCache#tilesIn', () => {
 
     test('overscaled tiles', async () => {
         const {sourceCache, eventedParent} = createSourceCache({
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call
             loadTile(tile, callback) { tile.state = 'loaded'; callback(); },
             reparseOverscaled: false,
             minzoom: 1,
@@ -1522,7 +1751,9 @@ describe('SourceCache#tilesIn', () => {
 test('SourceCache#loaded (no errors)', async () => {
     const {sourceCache, eventedParent} = createSourceCache({
         loadTile(tile, callback) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             tile.state = 'loaded';
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             callback();
         }
     });
@@ -1545,6 +1776,7 @@ test('SourceCache#loaded (no errors)', async () => {
 test('SourceCache#loaded (with errors)', async () => {
     const {sourceCache, eventedParent} = createSourceCache({
         loadTile(tile) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             tile.state = 'errored';
         }
     });
@@ -1576,7 +1808,7 @@ test('SourceCache#getIds (ascending order by zoom level)', () => {
     const {sourceCache} = createSourceCache({});
     sourceCache.transform = new Transform();
     for (let i = 0; i < ids.length; i++) {
-        sourceCache._tiles[ids[i].key] = {tileID: ids[i]};
+        sourceCache._tiles.set(ids[i].key, {tileID: ids[i]} as Tile);
     }
     expect(sourceCache.getIds()).toEqual([
         new OverscaledTileID(0, 0, 0, 0, 0).key,
@@ -1601,7 +1833,7 @@ describe('SourceCache#findLoadedParent', () => {
             hasData() { return true; }
         };
 
-        sourceCache._tiles[tile.tileID.key] = tile;
+        sourceCache._tiles.set(tile.tileID.key, tile);
 
         expect(sourceCache.findLoadedParent(new OverscaledTileID(2, 0, 2, 3, 3), 0)).toEqual(undefined);
         expect(sourceCache.findLoadedParent(new OverscaledTileID(2, 0, 2, 0, 0), 0)).toEqual(tile);
@@ -1631,12 +1863,12 @@ describe('SourceCache#findLoadedParent', () => {
         tr.height = 512;
         sourceCache.updateCacheSize(tr);
 
-        const mockTile = id => {
+        const mockTile = (id: OverscaledTileID) => {
             const tile = {
                 tileID: id,
                 hasData() { return true; }
-            };
-            sourceCache._tiles[id.key] = tile;
+            } as Tile;
+            sourceCache._tiles.set(id.key, tile);
         };
 
         const tiles = [
@@ -1659,12 +1891,12 @@ describe('SourceCache#findLoadedParent', () => {
         expect(sourceCache.findLoadedParent(tiles[4], 0).tileID).toEqual(tiles[1]);
         expect(sourceCache.findLoadedParent(tiles[5], 0).tileID).toEqual(tiles[0]);
 
-        expect(tiles[0].key in sourceCache._loadedParentTiles).toEqual(false);
-        expect(tiles[1].key in sourceCache._loadedParentTiles).toEqual(true);
-        expect(tiles[2].key in sourceCache._loadedParentTiles).toEqual(true);
-        expect(tiles[3].key in sourceCache._loadedParentTiles).toEqual(true);
-        expect(tiles[4].key in sourceCache._loadedParentTiles).toEqual(true);
-        expect(tiles[5].key in sourceCache._loadedParentTiles).toEqual(true);
+        expect(sourceCache._loadedParentTiles.has(tiles[0].key)).toEqual(false);
+        expect(sourceCache._loadedParentTiles.has(tiles[1].key)).toEqual(true);
+        expect(sourceCache._loadedParentTiles.has(tiles[2].key)).toEqual(true);
+        expect(sourceCache._loadedParentTiles.has(tiles[3].key)).toEqual(true);
+        expect(sourceCache._loadedParentTiles.has(tiles[4].key)).toEqual(true);
+        expect(sourceCache._loadedParentTiles.has(tiles[5].key)).toEqual(true);
 
         // Arbitray tiles should not in the cache
         const notLoadedTiles = [
@@ -1679,10 +1911,10 @@ describe('SourceCache#findLoadedParent', () => {
         expect(sourceCache.findLoadedParent(notLoadedTiles[2], 0).tileID).toEqual(tiles[0]);
         expect(sourceCache.findLoadedParent(notLoadedTiles[3], 0).tileID).toEqual(tiles[3]);
 
-        expect(notLoadedTiles[0].key in sourceCache._loadedParentTiles).toEqual(false);
-        expect(notLoadedTiles[1].key in sourceCache._loadedParentTiles).toEqual(false);
-        expect(notLoadedTiles[2].key in sourceCache._loadedParentTiles).toEqual(false);
-        expect(notLoadedTiles[3].key in sourceCache._loadedParentTiles).toEqual(false);
+        expect(sourceCache._loadedParentTiles.has(notLoadedTiles[0].key)).toEqual(false);
+        expect(sourceCache._loadedParentTiles.has(notLoadedTiles[1].key)).toEqual(false);
+        expect(sourceCache._loadedParentTiles.has(notLoadedTiles[2].key)).toEqual(false);
+        expect(sourceCache._loadedParentTiles.has(notLoadedTiles[3].key)).toEqual(false);
     });
 });
 
@@ -1768,9 +2000,9 @@ describe('SourceCache loads tiles recursively', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             maxzoom: 14,
-            loadTile (tile, callback) {
+            loadTile(tile: Tile, callback: (error: unknown, data?: {status: number}) => void) {
                 if (tile.tileID.canonical.z > maxAvailableZoom) {
-                    setTimeout(() => callback({status: 404}), 0);
+                    setTimeout(callback, 0, {status: 404});
                 } else {
                     tile.state = 'loaded';
                     callback(null);
@@ -1786,7 +2018,7 @@ describe('SourceCache loads tiles recursively', () => {
                 }
 
                 if (e.tile && e.sourceDataType !== 'error') loadedTiles++;
-                if (loadedTiles === 4) setTimeout(() => assert(resolve), 0);
+                if (loadedTiles === 4) setTimeout(assert, 0, resolve);
             });
 
             sourceCache.getSource().onAdd();
@@ -1822,6 +2054,7 @@ describe('SourceCache loads tiles recursively', () => {
                 new OverscaledTileID(14, 0, 14, 8192, 8191).key,
                 new OverscaledTileID(14, 0, 14, 8191, 8191).key,
             ]);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             resolve();
         }
     });
@@ -1832,8 +2065,8 @@ describe('SourceCache loads tiles recursively', () => {
         transform.zoom = 1;
 
         const {sourceCache, eventedParent} = createSourceCache({
-            loadTile (tile, callback) {
-                setTimeout(() => callback({status: 404}), 0);
+            loadTile(tile: Tile, callback: (error: unknown, data?: {status: number}) => void) {
+                setTimeout(callback, 0, {status: 404});
             }
         });
 
@@ -1855,7 +2088,7 @@ describe('SourceCache loads tiles recursively', () => {
         expect(sourceCache.loaded()).toEqual(true);
         expect(sourceCache.getRenderableIds()).toStrictEqual([]);
 
-        const tileStates = Object.values(sourceCache._tiles).map(t => t.state);
+        const tileStates = Array.from(sourceCache._tiles.values(), t => t.state);
         expect(tileStates).toStrictEqual(Array(5).fill('errored'));
     });
 });
@@ -1894,9 +2127,12 @@ describe('SourceCache#_preloadTiles', () => {
 
         const {sourceCache, eventedParent} = createSourceCache({
             reparseOverscaled: true,
-            loadTile (tile, callback) {
+            loadTile(tile, callback) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(tile.tileID.key).toEqual(expected.shift());
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 tile.state = 'loaded';
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 callback(null);
             }
         });
@@ -1921,8 +2157,9 @@ describe('SourceCache#_preloadTiles', () => {
         transform.zoom = 0;
 
         const {sourceCache} = createSourceCache({
-            loadTile (tile) {
+            loadTile(tile) {
                 expect(sourceCache._sourceLoaded).toBeTruthy();
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 expect(tile.tileID.key).toEqual(new OverscaledTileID(0, 0, 0, 0, 0).key);
             }
         });
@@ -1947,7 +2184,9 @@ describe('Visible coords with shadows', () => {
     const {sourceCache, eventedParent} = createSourceCache({
         reparseOverscaled: true,
         loadTile(tile, callback) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             tile.state = 'loaded';
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             callback(null);
         }
     });
@@ -1972,6 +2211,44 @@ describe('Visible coords with shadows', () => {
     });
 });
 
+test('applies Source#hasTile to shadow caster tiles', async () => {
+    const transform = new Transform();
+    transform.resize(512, 512);
+    transform.center = new LngLat(40.7125638, -74.0052634);
+    transform.zoom = 19.7;
+    transform.pitch = 69;
+    transform.bearing = 39.2;
+
+    const {sourceCache, eventedParent} = createSourceCache({
+        reparseOverscaled: true,
+        maxzoom: 16,
+        hasTile: (id: OverscaledTileID) => id.canonical.x !== 40178,
+        loadTile(tile, callback) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+            tile.state = 'loaded';
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
+            callback(null);
+        }
+    });
+    sourceCache.updateCacheSize(transform);
+    sourceCache.castsShadows = true;
+
+    await new Promise(resolve => {
+        eventedParent.on('data', (e) => {
+            if (e.sourceDataType === 'metadata') {
+                sourceCache.update(transform, 512, false, [0.25, -0.433, -0.866]);
+                expect(sourceCache.getIds().sort()).toStrictEqual([
+                    new OverscaledTileID(19, 0, 16, 40179, 32769).key,
+                    new OverscaledTileID(19, 0, 16, 40179, 32768).key,
+                    new OverscaledTileID(19, 0, 16, 40179, 32767).key,
+                ].sort());
+                resolve();
+            }
+        });
+        sourceCache.getSource().onAdd();
+    });
+});
+
 test('sortCoordinatesByDistance', () => {
     const transform = new Transform();
     transform.resize(512, 512);
@@ -1983,7 +2260,9 @@ test('sortCoordinatesByDistance', () => {
     const {sourceCache, eventedParent} = createSourceCache({
         reparseOverscaled: true,
         loadTile(tile, callback) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             tile.state = 'loaded';
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             callback(null);
         }
     });
@@ -2041,6 +2320,15 @@ test('sortCoordinatesByDistance', () => {
     sourceCache.getSource().onAdd();
 });
 
+test('sortCoordinatesByDistance without transform', () => {
+    const {sourceCache} = createSourceCache({});
+    const coords = [
+        new OverscaledTileID(2, 0, 2, 1, 1),
+        new OverscaledTileID(2, 0, 2, 0, 0),
+    ];
+    expect(sourceCache.sortCoordinatesByDistance(coords)).toStrictEqual(coords);
+});
+
 describe('shadow caster tiles', () => {
     const transform = new Transform();
     transform.resize(512, 512);
@@ -2049,35 +2337,148 @@ describe('shadow caster tiles', () => {
     transform.pitch = 69;
     transform.bearing = 39.2;
 
-    const {sourceCache, eventedParent} = createSourceCache({
+    // for zoom below 16 tile cover is not extended for shadows
+    // create two source cache configurations
+    const sourceCacheMaxZ16 = createSourceCache({
         reparseOverscaled: true,
+        maxzoom: 16,
         loadTile(tile, callback) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             tile.state = 'loaded';
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             callback(null);
         }
     });
+    sourceCacheMaxZ16.sourceCache.updateCacheSize(transform);
+    sourceCacheMaxZ16.sourceCache.castsShadows = true;
 
-    sourceCache.updateCacheSize(transform);
-    sourceCache.castsShadows = true;
-    test('getShadowCasterCoordinates', async () => {
+    const sourceCacheMaxZ14 = createSourceCache({
+        reparseOverscaled: true,
+        maxzoom: 14,
+        loadTile(tile, callback) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+            tile.state = 'loaded';
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
+            callback(null);
+        }
+    });
+    sourceCacheMaxZ14.sourceCache.updateCacheSize(transform);
+    sourceCacheMaxZ14.sourceCache.castsShadows = true;
+
+    test('getShadowCasterCoordinates(extended tile cover)', async () => {
         await new Promise(resolve => {
-            eventedParent.on('data', (e) => {
+            sourceCacheMaxZ16.eventedParent.on('data', (e) => {
                 if (e.sourceDataType === 'metadata') {
-                    sourceCache.update(transform, 512, false, [0.25, -0.433, -0.866]);
-                    expect(sourceCache.getShadowCasterCoordinates().length).toEqual(6);
-                    expect(sourceCache.getRenderableIds(false, true)).toStrictEqual([
-                        new OverscaledTileID(19, 0, 14, 10044, 8193).key,
-                        new OverscaledTileID(19, 0, 14, 10043, 8193).key,
-                        new OverscaledTileID(19, 0, 14, 10044, 8192).key,
-                        new OverscaledTileID(19, 0, 14, 10043, 8192).key,
-                        new OverscaledTileID(19, 0, 14, 10044, 8191).key,
-                        new OverscaledTileID(19, 0, 14, 10043, 8191).key,
+                    sourceCacheMaxZ16.sourceCache.update(transform, 512, false, [0.25, -0.433, -0.866]);
+                    expect(sourceCacheMaxZ16.sourceCache.getShadowCasterCoordinates().length).toEqual(6);
+                    expect(sourceCacheMaxZ16.sourceCache.getRenderableIds(false, true)).toStrictEqual([
+                        new OverscaledTileID(19, 0, 16, 40179, 32769).key,
+                        new OverscaledTileID(19, 0, 16, 40178, 32769).key,
+                        new OverscaledTileID(19, 0, 16, 40179, 32768).key,
+                        new OverscaledTileID(19, 0, 16, 40178, 32768).key,
+                        new OverscaledTileID(19, 0, 16, 40179, 32767).key,
+                        new OverscaledTileID(19, 0, 16, 40178, 32767).key,
                     ]);
                     resolve();
                 }
             });
-            sourceCache.getSource().onAdd();
+            sourceCacheMaxZ16.sourceCache.getSource().onAdd();
+        });
+    });
+
+    test('getShadowCasterCoordinates(non-extended)', async () => {
+        await new Promise(resolve => {
+            sourceCacheMaxZ14.eventedParent.on('data', (e) => {
+                if (e.sourceDataType === 'metadata') {
+                    sourceCacheMaxZ14.sourceCache.update(transform, 512, false, [0.25, -0.433, -0.866]);
+                    expect(sourceCacheMaxZ14.sourceCache.getShadowCasterCoordinates().length).toEqual(2);
+                    expect(sourceCacheMaxZ14.sourceCache.getRenderableIds(false, true)).toStrictEqual([
+                        new OverscaledTileID(19, 0, 14, 10044, 8192).key,
+                        new OverscaledTileID(19, 0, 14, 10044, 8191).key,
+                    ]);
+                    resolve();
+                }
+            });
+            sourceCacheMaxZ14.sourceCache.getSource().onAdd();
         });
     });
 });
 
+describe('SourceCache#_retainLoadedChildren', () => {
+    // Regression: when zooming back out, previously-created client-side overzoom
+    // raster-array tiles (cropped from the same parent) stayed retained as
+    // "loaded children" of the new lower-zoom ideal tile and got painted on top,
+    // causing raster-particle simulations to run multiple times in the same area
+    // (visible as a dense particle blob over the previously-zoomed region).
+    test('does not retain client-side overzoomed raster-array tiles as covering children', () => {
+        const sourceCache = createRasterArrayTileSourceCache();
+
+        const idealTileID = new OverscaledTileID(2, 0, 2, 1, 1);
+        const overzoomedID = new OverscaledTileID(10, 0, 10, 256, 256);
+
+        sourceCache._tiles.set(overzoomedID.key, {
+            tileID: overzoomedID,
+            hasData: () => true,
+            parentTile: {tileID: new OverscaledTileID(0, 0, 0, 0, 0)},
+        } as unknown as Tile);
+
+        const retain = new Map<number, OverscaledTileID>();
+        sourceCache._retainLoadedChildren(new Set([idealTileID.key]), 2, 10, retain);
+
+        expect(retain.has(overzoomedID.key)).toBe(false);
+    });
+
+    test('still retains authoritative loaded raster-array children (parentTile null)', () => {
+        const sourceCache = createRasterArrayTileSourceCache();
+
+        const idealTileID = new OverscaledTileID(2, 0, 2, 1, 1);
+        const childID = new OverscaledTileID(4, 0, 4, 4, 4);
+
+        sourceCache._tiles.set(childID.key, {
+            tileID: childID,
+            hasData: () => true,
+            parentTile: null,
+        } as unknown as Tile);
+
+        const retain = new Map<number, OverscaledTileID>();
+        sourceCache._retainLoadedChildren(new Set([idealTileID.key]), 2, 10, retain);
+
+        expect(retain.get(childID.key)).toEqual(childID);
+    });
+});
+
+describe('SourceCache#hasTransition', () => {
+    // raster-array is registered lazily (its class lives in a code-split module); register it
+    // up front so the synchronous `create()` below can resolve the type.
+    beforeAll(async () => {
+        await ensureSourceType('raster-array');
+    });
+
+    test('returns true for raster-array source with fading tile', () => {
+        const {sourceCache} = createSourceCache({
+            type: 'raster-array',
+            hasTransition: () => false
+        });
+
+        const tileID = new OverscaledTileID(0, 0, 0, 0, 0);
+        const tile = new Tile(tileID, 512, 0);
+        tile.fadeEndTime = browser.now() + 300;
+        sourceCache._tiles.set(tileID.key, tile);
+
+        expect(sourceCache.hasTransition()).toBe(true);
+    });
+
+    test('returns false for raster-array source when fade is complete', () => {
+        const {sourceCache} = createSourceCache({
+            type: 'raster-array',
+            hasTransition: () => false
+        });
+
+        const tileID = new OverscaledTileID(0, 0, 0, 0, 0);
+        const tile = new Tile(tileID, 512, 0);
+        tile.fadeEndTime = browser.now() - 300;
+        sourceCache._tiles.set(tileID.key, tile);
+
+        expect(sourceCache.hasTransition()).toBe(false);
+    });
+});

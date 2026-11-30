@@ -2,7 +2,9 @@ import refProperties from './util/ref_properties';
 
 import type {LayerSpecification} from './types';
 
-function stringify(obj: any) {
+type IndexableLayer = LayerSpecification & Record<string, unknown>;
+
+function stringify(obj: unknown) {
     if (typeof obj === 'number' || typeof obj === 'boolean' || typeof obj === 'string' || obj === undefined || obj === null)
         return JSON.stringify(obj);
 
@@ -16,29 +18,21 @@ function stringify(obj: any) {
 
     let str = '{';
     for (const key of Object.keys(obj).sort()) {
-        str += `${key}:${stringify((obj)[key])},`;
+        str += `${key}:${stringify((obj as Record<string, unknown>)[key])},`;
     }
     return `${str}}`;
 }
 
-function getKey(layer: LayerSpecification) {
+function getKey(layer: IndexableLayer) {
     let key = '';
     for (const k of refProperties) {
-        // Ignore minzoom and maxzoom for model layers so that multiple model layers
-        // referencing the same source (but with different zoom ranges) produce the same
-        // key. This ensures they get grouped into a single bucket, preventing a scenario
-        // where shared node data is serialized twice and triggers an assert in struct_array.ts.
-        if (layer.type === 'model' && (k === 'minzoom' || k === 'maxzoom')) {
-            continue;
-        } else {
-            key += `/${stringify((layer as any)[k])}`;
-        }
+        key += `/${stringify(layer[k])}`;
     }
     return key;
 }
 
-function containsKey(obj: any, key: string) {
-    function recursiveSearch(item) {
+function containsKey(obj: unknown, key: string) {
+    function recursiveSearch(item: unknown): boolean {
         if (typeof item === 'string' && item === key) {
             return true;
         }
@@ -77,20 +71,31 @@ export default function groupByLayout(
         [id: string]: string;
     },
 ): Array<Array<LayerSpecification>> {
-    const groups: Record<string, any> = {};
+    const groups = Object.create(null) as Record<string, LayerSpecification[]>;
 
     for (let i = 0; i < layers.length; i++) {
-        const layer = layers[i];
+        const layer = layers[i]!;
         let k = cachedKeys && cachedKeys[layer.id];
 
         if (!k) {
-            k =  getKey(layer);
-            // The usage of "line-progress" inside "line-width" makes the property act like a layout property.
-            // We need to split it from the group to avoid conflicts in the bucket creation.
-            if (layer.type === 'line' && layer["paint"]) {
-                const lineWidth = layer["paint"]['line-width'];
-                if (containsKey(lineWidth, 'line-progress')) {
-                    k += `/${stringify(layer["paint"]['line-width'])}`;
+            // Do not group symbol layers together, as their paint properties affect placement
+            if (layer.type === 'symbol') {
+                k = layer.id;
+            } else {
+                k =  getKey(layer);
+                // The usage of "line-progress" inside "line-width" or "line-emissive-strength"
+                // makes the property act like a layout property: the bucket needs to evaluate it
+                // per-vertex against the first layer's paint, so layers that disagree on whether
+                // line-progress is used can't share a bucket.
+                if (layer.type === 'line' && layer["paint"]) {
+                    const lineWidth = layer["paint"]['line-width'];
+                    if (containsKey(lineWidth, 'line-progress')) {
+                        k += `/${stringify(layer["paint"]['line-width'])}`;
+                    }
+                    const lineEmissiveStrength = layer["paint"]['line-emissive-strength'];
+                    if (containsKey(lineEmissiveStrength, 'line-progress')) {
+                        k += `/${stringify(layer["paint"]['line-emissive-strength'])}`;
+                    }
                 }
             }
         }
@@ -106,10 +111,10 @@ export default function groupByLayout(
         group.push(layer);
     }
 
-    const result = [];
+    const result: LayerSpecification[][] = [];
 
     for (const k in groups) {
-        result.push(groups[k]);
+        result.push(groups[k]!);
     }
 
     return result;

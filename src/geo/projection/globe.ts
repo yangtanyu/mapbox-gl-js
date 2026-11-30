@@ -17,7 +17,8 @@ import {
     globeToMercatorTransition,
     globePointCoordinate,
     tileCoordToECEF,
-    globeMetersToEcef
+    globeMetersToEcef,
+    globeCenterToScreenPoint
 } from './globe_util';
 import {GLOBE_SCALE_MATCH_LATITUDE} from './globe_constants';
 
@@ -52,26 +53,27 @@ export default class Globe extends Mercator {
         return {x: pos[0], y: pos[1], z: pos[2]};
     }
 
-    override locationPoint(tr: Transform, lngLat: LngLat, terrain: boolean = true, altitude?: number): Point {
+    override locationPoint(tr: Transform, lngLat: LngLat, altitude?: number): Point {
         const pos = latLngToECEF(lngLat.lat, lngLat.lng);
-        const up = vec3.normalize([] as any, pos);
+        const up = vec3.normalize([], pos);
 
-        let elevation = 0;
-        if (altitude) {
-            elevation = tr._centerAltitude + altitude;
-        } else {
-            elevation = tr.elevation ?
+        const elevation = altitude ?
+            tr._centerAltitude + altitude :
+            tr.elevation ?
                 tr.elevation.getAtPointOrZero(tr.locationCoordinate(lngLat), tr._centerAltitude) :
                 tr._centerAltitude;
-        }
 
         const upScale = mercatorZfromAltitude(1, 0) * EXTENT * elevation;
         vec3.scaleAndAdd(pos, pos, up, upScale);
-        const matrix = mat4.identity(new Float64Array(16) as unknown as mat4);
+        const matrix = mat4.identity(new Float64Array(16));
         mat4.multiply(matrix, tr.pixelMatrix, tr.globeMatrix);
         vec3.transformMat4(pos, pos, matrix);
 
         return new Point(pos[0], pos[1]);
+    }
+
+    override globeCenterToScreenPoint(tr: Transform): Point {
+        return globeCenterToScreenPoint(tr);
     }
 
     override pixelsPerMeter(lat: number, worldSize: number): number {
@@ -94,7 +96,7 @@ export default class Globe extends Mercator {
 
     override createTileMatrix(tr: Transform, worldSize: number, id: UnwrappedTileID): mat4 {
         const decode = globeDenormalizeECEF(globeTileBounds(id.canonical));
-        return mat4.multiply(new Float64Array(16) as unknown as mat4, tr.globeMatrix, decode);
+        return mat4.multiply(new Float64Array(16), tr.globeMatrix, decode);
     }
 
     override createInversionMatrix(tr: Transform, id: CanonicalTileID): Float32Array {

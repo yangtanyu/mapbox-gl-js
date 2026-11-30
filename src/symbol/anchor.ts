@@ -2,6 +2,7 @@ import Point from '@mapbox/point-geometry';
 import {register} from '../util/web_worker_transfer';
 
 class Anchor extends Point {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     override angle: any;
     z: number;
     segment: number | undefined;
@@ -16,6 +17,7 @@ class Anchor extends Point {
     }
 
     override clone(): Anchor {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         return new Anchor(this.x, this.y, this.z, this.angle, this.segment);
     }
 }

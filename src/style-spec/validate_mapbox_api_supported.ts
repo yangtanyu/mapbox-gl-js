@@ -1,30 +1,48 @@
 import {validateStyle} from './validate_style.min';
-import {v8} from './style-spec';
+import v8 from './reference/v8.json';
 import readStyle from './read_style';
 import ValidationError from './error/validation_error';
-import getType from './util/get_type';
+import {isString, isBoolean} from './util/get_type';
 
+import type {StyleReference} from './reference/latest';
 import type {ValidationErrors} from './validate_style.min';
+import type {
+    StyleSpecification,
+    SourceSpecification,
+    SourcesSpecification,
+    ImportSpecification
+} from './types';
+
+const MAPBOX_SOURCE_URL_RE = /^mapbox:\/\/([^/]*)$/;
+const MAPBOX_GLYPH_URL_RE = /^mapbox:\/\/fonts\/([^/]*)\/{fontstack}\/{range}.pbf$/;
+const MAPBOX_SPRITE_URL_RE = /^mapbox:\/\/sprites\/([^/]*)\/([^/]*)\/?([^/]*)?$/;
+const VISIBILITY_RE = /^(public|private)$/;
+
+type MapboxStyleSpecification = StyleSpecification & {
+    visibility?: 'public' | 'private';
+    protected?: boolean;
+};
 
 const SUPPORTED_SPEC_VERSION = 8;
-const MAX_SOURCES_IN_STYLE = 15;
+const MAX_SOURCES_IN_STYLE = 64;
+const MAX_TILESETS_IN_SOURCE = 15;
 
 function isValid(value: string | null | undefined, regex: RegExp): boolean {
-    if (!value || getType(value) !== 'string') return true;
+    if (!value || !isString(value)) return true;
     return !!value.match(regex);
 }
 
-function getSourceCount(source: any): number {
-    if (source.url) {
-        return source.url.split(',').length;
+function getSourceCount(source: SourceSpecification): number {
+    if ('url' in source) {
+        return source.url!.split(',').length;
     } else {
         return 0;
     }
 }
 
-function getAllowedKeyErrors(obj: any, keys: Array<any>, path?: string | null): Array<ValidationError> {
+function getAllowedKeyErrors(obj: Record<string, unknown>, keys: string[], path?: string | null): Array<ValidationError> {
     const allowed = new Set(keys);
-    const errors = [];
+    const errors: ValidationError[] = [];
     Object.keys(obj).forEach(k => {
         if (!allowed.has(k)) {
             const prop = path ? `${path}.${k}` : null;
@@ -34,21 +52,14 @@ function getAllowedKeyErrors(obj: any, keys: Array<any>, path?: string | null): 
     return errors;
 }
 
-const acceptedSourceTypes = new Set(["vector", "raster", "raster-dem", "raster-array", "model", "batched-model"]);
-function getSourceErrors(source: any, i: number): Array<ValidationError> {
-    const errors = [];
-
-    /*
-     * Inlined sources are not supported by the Mapbox Styles API, so only
-     * "type", "url", and "tileSize", "promoteId" properties are valid
-     */
-    const sourceKeys = ['type', 'url', 'tileSize', 'promoteId'];
-    errors.push(...getAllowedKeyErrors(source, sourceKeys, 'source'));
+const acceptedSourceTypes: ReadonlySet<SourceSpecification['type']> = new Set<SourceSpecification['type']>(['vector', 'raster', 'raster-dem', 'raster-array', 'model', 'batched-model']);
+function getSourceErrors(source: SourceSpecification, i: number): Array<ValidationError> {
+    const errors: ValidationError[] = [];
 
     /*
      * "type" is required and must be one of "vector", "raster", "raster-dem", "raster-array"
      */
-    if (!acceptedSourceTypes.has(String(source.type))) {
+    if (!acceptedSourceTypes.has(String(source.type) as SourceSpecification['type'])) {
         errors.push(new ValidationError(`sources[${i}].type`, source.type, `Expected one of [${Array.from(acceptedSourceTypes).join(", ")}]`));
     }
 
@@ -58,35 +69,45 @@ function getSourceErrors(source: any, i: number): Array<ValidationError> {
      * mapbox://penny.abcd1234
      * mapbox://mapbox.abcd1234,penny.abcd1234
      */
-    const sourceUrlPattern = /^mapbox:\/\/([^/]*)$/;
-    if (!source.url || !isValid(source.url, sourceUrlPattern)) {
-        errors.push(new ValidationError(`sources[${i}].url`, source.url, 'Expected a valid Mapbox tileset url'));
+    if (!('url' in source) || !isValid(source.url, MAPBOX_SOURCE_URL_RE)) {
+        errors.push(new ValidationError(`sources[${i}].url`, (source as {url?: string}).url, 'Expected a valid Mapbox tileset url'));
     }
 
     return errors;
 }
 
 function getMaxSourcesErrors(sourcesCount: number): Array<ValidationError> {
-    const errors = [];
+    const errors: ValidationError[] = [];
     if (sourcesCount > MAX_SOURCES_IN_STYLE) {
-        errors.push(new ValidationError('sources', null, `Styles must contain ${MAX_SOURCES_IN_STYLE} or fewer sources`));
+        errors.push(new ValidationError('sources', null, `Styles must contain ${MAX_SOURCES_IN_STYLE} or fewer tilesets`));
     }
     return errors;
 }
 
-function getSourcesErrors(sources: any): {
+function getMaxTilesetsErrors(sources: SourcesSpecification): Array<ValidationError> {
+    const errors: ValidationError[] = [];
+    Object.keys(sources).forEach((s: string, i: number) => {
+        const source = sources[s]!;
+        if (getSourceCount(source) > MAX_TILESETS_IN_SOURCE) {
+            errors.push(new ValidationError(`sources[${i}].url`, (source as {url?: string}).url, `Sources must contain ${MAX_TILESETS_IN_SOURCE} or fewer tilesets`));
+        }
+    });
+    return errors;
+}
+
+function getSourcesErrors(sources: SourcesSpecification): {
     errors: Array<ValidationError>;
     sourcesCount: number;
 } {
-    const errors = [];
+    const errors: ValidationError[] = [];
     let sourcesCount = 0;
 
     Object.keys(sources).forEach((s: string, i: number) => {
-        const sourceErrors = getSourceErrors(sources[s], i);
+        const sourceErrors = getSourceErrors(sources[s]!, i);
 
         // If source has errors, skip counting
         if (!sourceErrors.length) {
-            sourcesCount = sourcesCount + getSourceCount(sources[s]);
+            sourcesCount = sourcesCount + getSourceCount(sources[s]!);
         }
 
         errors.push(...sourceErrors);
@@ -95,14 +116,10 @@ function getSourcesErrors(sources: any): {
     return {errors, sourcesCount};
 }
 
-function getImportErrors(imports: Array<any> = []): {
-    errors: Array<ValidationError>;
-    sourcesCount: number;
-} {
+function getImportErrors(imports: ImportSpecification[] = []): Array<ValidationError> {
     let errors: Array<ValidationError> = [];
 
-    let sourcesCount = 0;
-    const validateImports = (imports: Array<any> = []) => {
+    const validateImports = (imports: ImportSpecification[] = []) => {
         for (const importSpec of imports) {
             const style = importSpec.data;
             if (!style) continue;
@@ -115,7 +132,6 @@ function getImportErrors(imports: Array<any> = []): {
 
             if (style.sources) {
                 const sourcesErrors = getSourcesErrors(style.sources);
-                sourcesCount += sourcesErrors.sourcesCount;
                 errors = errors.concat(sourcesErrors.errors);
             }
         }
@@ -126,11 +142,11 @@ function getImportErrors(imports: Array<any> = []): {
         errors.push(new ValidationError(null, null, 'Duplicate ids of imports'));
     }
 
-    return {errors, sourcesCount};
+    return errors;
 }
 
-function getRootErrors(style: any, specKeys: Array<any>): Array<ValidationError> {
-    const errors = [];
+function getRootErrors(style: MapboxStyleSpecification, specKeys: string[]): Array<ValidationError> {
+    const errors: ValidationError[] = [];
 
     /*
      * The following keys are optional but fully managed by the Mapbox Styles
@@ -165,8 +181,7 @@ function getRootErrors(style: any, specKeys: Array<any>): Array<ValidationError>
      * mapbox://fonts/penny/{fontstack}/{range}.pbf
      * mapbox://fonts/mapbox/{fontstack}/{range}.pbf
      */
-    const glyphUrlPattern = /^mapbox:\/\/fonts\/([^/]*)\/{fontstack}\/{range}.pbf$/;
-    if (!isValid(style.glyphs, glyphUrlPattern)) {
+    if (!isValid(style.glyphs, MAPBOX_GLYPH_URL_RE)) {
         errors.push(new ValidationError('glyphs', style.glyphs, 'Styles must reference glyphs hosted by Mapbox'));
     }
 
@@ -176,8 +191,7 @@ function getRootErrors(style: any, specKeys: Array<any>): Array<ValidationError>
      * mapbox://sprites/mapbox/abcd1234/draft
      * mapbox://sprites/cyrus/abcd1234/abcd1234
      */
-    const spriteUrlPattern = /^mapbox:\/\/sprites\/([^/]*)\/([^/]*)\/?([^/]*)?$/;
-    if (!isValid(style.sprite, spriteUrlPattern)) {
+    if (!isValid(style.sprite, MAPBOX_SPRITE_URL_RE)) {
         errors.push(new ValidationError('sprite', style.sprite, 'Styles must reference sprites hosted by Mapbox'));
     }
 
@@ -186,12 +200,11 @@ function getRootErrors(style: any, specKeys: Array<any>): Array<ValidationError>
      * "private"
      * "public"
      */
-    const visibilityPattern = /^(public|private)$/;
-    if (!isValid(style.visibility, visibilityPattern)) {
+    if (!isValid(style.visibility, VISIBILITY_RE)) {
         errors.push(new ValidationError('visibility', style.visibility, 'Style visibility must be public or private'));
     }
 
-    if (style.protected !== undefined && getType(style.protected) !== 'boolean') {
+    if (style.protected !== undefined && !isBoolean(style.protected)) {
         errors.push(new ValidationError('protected', style.protected, 'Style protection must be true or false'));
     }
 
@@ -208,12 +221,12 @@ function getRootErrors(style: any, specKeys: Array<any>): Array<ValidationError>
  *   var validateMapboxApiSupported = require('mapbox-gl-style-spec/lib/validate_style_mapbox_api_supported.js');
  *   var errors = validateMapboxApiSupported(style);
  */
-export default function validateMapboxApiSupported(style: any, styleSpec: any = v8): ValidationErrors {
+export default function validateMapboxApiSupported(style: MapboxStyleSpecification, styleSpec: StyleReference = v8): ValidationErrors {
     let s = style;
     try {
         s = readStyle(s);
-    } catch (e: any) {
-        return [e];
+    } catch (e) {
+        return [e] as ValidationErrors;
     }
 
     let errors = validateStyle(s, styleSpec)
@@ -224,12 +237,12 @@ export default function validateMapboxApiSupported(style: any, styleSpec: any = 
         const sourcesErrors = getSourcesErrors(s.sources);
         sourcesCount += sourcesErrors.sourcesCount;
         errors = errors.concat(sourcesErrors.errors);
+        errors = errors.concat(getMaxTilesetsErrors(s.sources));
     }
 
     if (s.imports) {
         const importsErrors = getImportErrors(s.imports);
-        sourcesCount += importsErrors.sourcesCount;
-        errors = errors.concat(importsErrors.errors);
+        errors = errors.concat(importsErrors);
     }
 
     errors = errors.concat(getMaxSourcesErrors(sourcesCount));

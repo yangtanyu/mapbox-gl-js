@@ -4,7 +4,7 @@
     "test": {
       "width": 200,
       "height": 200,
-      "allowed": 0.003
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPS3D-1544"]
     }
   },
   "zoom": 3,
@@ -55,7 +55,7 @@
       "lineMetrics": true
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "layers": [
     {
       "id": "line",
@@ -63,7 +63,7 @@
       "source": "geojson",
       "paint": {
         "line-width": 20,
-        "line-pattern": "generic_icon",
+        "line-pattern": "information",
         "line-trim-offset": [0.0, 0.4]
       },
       "layout": {

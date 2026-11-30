@@ -29,7 +29,7 @@ const identity = mat4.identity(new Float32Array(16));
 export default class Projection {
     name: string;
     wrap: boolean;
-    conic: boolean;
+    conic!: boolean;
     requiresDraping: boolean;
     supportsWorldCopies: boolean;
     supportsTerrain: boolean;
@@ -59,11 +59,11 @@ export default class Projection {
         this.range = [3.5, 7];
     }
 
-    project(lng: number, lat: number): ProjectedPoint { // eslint-disable-line
+    project(lng: number, lat: number): ProjectedPoint {
         return {x: 0, y: 0, z: 0}; // overriden in subclasses
     }
 
-    unproject(x: number, y: number): LngLat { // eslint-disable-line
+    unproject(x: number, y: number): LngLat {
         return new LngLat(0, 0); // overriden in subclasses
     }
 
@@ -71,8 +71,17 @@ export default class Projection {
         return {x, y, z: 0};
     }
 
-    locationPoint(tr: Transform, lngLat: LngLat, terrain: boolean = true, altitude?: number): Point {
+    locationPoint(tr: Transform, lngLat: LngLat, altitude?: number, terrain: boolean = true): Point {
         return tr._coordinatePoint(tr.locationCoordinate(lngLat, altitude), terrain);
+    }
+
+    /**
+     * Screen position of the globe center. Under pitch the camera orbits the surface
+     * point under the view center, so the globe center moves away from it.
+     * Returns `null` for non-globe projections.
+     */
+    globeCenterToScreenPoint(tr: Transform): Point | null {
+        return null;
     }
 
     pixelsPerMeter(lat: number, worldSize: number): number {
@@ -86,7 +95,7 @@ export default class Projection {
     // `pixelSpaceConversion` is useful for converting between pixel spaces where some logic
     // expects mercator pixels, such as raycasting where the scale is expected to be in
     // mercator pixels.
-    pixelSpaceConversion(lat: number, worldSize: number, interpolationT: number): number { // eslint-disable-line
+    pixelSpaceConversion(lat: number, worldSize: number, interpolationT: number): number {
         return 1.0;
     }
 
@@ -103,7 +112,7 @@ export default class Projection {
     pointCoordinate3D(tr: Transform, x: number, y: number): vec3 | null | undefined {
         const p = new Point(x, y);
         if (tr.elevation) {
-            return tr.elevation.pointCoordinate(p) as vec3;
+            return tr.elevation.pointCoordinate(p);
         } else {
             const mc = this.pointCoordinate(tr, p.x, p.y, 0);
             return [mc.x, mc.y, mc.z];
@@ -124,9 +133,11 @@ export default class Projection {
     }
 
     createTileMatrix(tr: Transform, worldSize: number, id: UnwrappedTileID): mat4 {
-        let scale, scaledX, scaledY;
+        let scale: number;
+        let scaledX: number;
+        let scaledY: number;
         const canonical = id.canonical;
-        const posMatrix = mat4.identity(new Float64Array(16) as unknown as mat4);
+        const posMatrix = mat4.identity(new Float64Array(16));
 
         if (this.isReprojectedInTileSpace) {
             const cs = tileTransform(canonical, this);

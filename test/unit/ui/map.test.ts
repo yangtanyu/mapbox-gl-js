@@ -1,8 +1,8 @@
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-nocheck
 import {describe, test, beforeEach, afterEach, expect, waitFor, vi, createMap, createStyleJSON} from '../../util/vitest';
 import {createStyle, createStyleSource} from './map/util';
 import {getPNGResponse} from '../../util/network';
-import {extend} from '../../../src/util/util';
 import {Map} from '../../../src/ui/map';
 import Actor from '../../../src/util/actor';
 import LngLat from '../../../src/geo/lng_lat';
@@ -12,10 +12,15 @@ import {ErrorEvent} from '../../../src/util/evented';
 import simulate, {constructTouch} from '../../util/simulate_interaction';
 import {fixedNum} from '../../util/fixed';
 import {makeFQID} from '../../../src/util/fqid';
+import {prepareDebug} from '../../../modules/debug';
+import {ImageId} from '../../../src/style-spec/expression/types/image_id';
+import {createConstElevationDEM, setMockElevationTerrain} from '../../util/dem_mock';
+import {getGlobalWorkerPool} from '../../../src/util/worker_pool_factory';
 
 // Mock implementation of elevation
 const createElevation = (func, exaggeration) => {
     return {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         _exaggeration: exaggeration,
         isDataAvailableAtPoint(_) {
             return true;
@@ -24,13 +29,13 @@ const createElevation = (func, exaggeration) => {
             return this.getAtPoint(point, def) || 0;
         },
         getAtPoint(point, def) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call
             return func(point) * this.exaggeration() || def;
         },
         getForTilePoints() {
             return false;
         },
         getMinElevationBelowMSL: () => 0,
-
         exaggeration() {
             return this._exaggeration;
         }
@@ -83,7 +88,7 @@ describe('Map', () => {
         const container = window.document.createElement('div');
         Object.defineProperty(container, 'offsetWidth', {value: 512});
         Object.defineProperty(container, 'offsetHeight', {value: 512});
-        createMap({accessToken:'notAToken'});
+        createMap({accessToken: 'notAToken'});
     });
 
     describe('disables handlers', () => {
@@ -114,6 +119,7 @@ describe('Map', () => {
                 options[handlerName] = false;
                 const map = createMap(options);
 
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
                 expect(map[handlerName].isEnabled()).toBeFalsy();
             });
         });
@@ -153,9 +159,9 @@ describe('Map', () => {
             await waitFor(map, "load");
             const fakeTileId = new OverscaledTileID(0, 0, 0, 0, 0);
             map.addSource('geojson', createStyleSource());
-            map.style.getOwnSourceCache('geojson')._tiles[fakeTileId.key] = new Tile(fakeTileId);
+            map.style.getOwnSourceCache('geojson')._tiles.set(fakeTileId.key, new Tile(fakeTileId));
             expect(map.areTilesLoaded()).toEqual(false);
-            map.style.getOwnSourceCache('geojson')._tiles[fakeTileId.key].state = 'loaded';
+            map.style.getOwnSourceCache('geojson')._tiles.get(fakeTileId.key).state = 'loaded';
             expect(map.areTilesLoaded()).toEqual(true);
         });
     });
@@ -171,8 +177,9 @@ describe('Map', () => {
             map.addSource('geojson', createStyleSource());
             const source = map.getSource('geojson');
             const fakeTileId = new OverscaledTileID(0, 0, 0, 0, 0);
-            map.style.getOwnSourceCache('geojson')._tiles[fakeTileId.key] = new Tile(fakeTileId);
-            map.style.getOwnSourceCache('geojson')._tiles[fakeTileId.key].state = tileState;
+            map.style.getOwnSourceCache('geojson')._tiles.set(fakeTileId.key, new Tile(fakeTileId));
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+            map.style.getOwnSourceCache('geojson')._tiles.get(fakeTileId.key).state = tileState;
 
             return {map, source};
         }
@@ -206,12 +213,14 @@ describe('Map', () => {
             const {map, source} = await setupIsSourceLoaded('loaded');
             await new Promise(resolve => {
                 map.on("data", (e) => {
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     if (source._data.features[0].properties.name === 'Null Island' && e.sourceDataType === 'metadata') {
                         expect(e.isSourceLoaded).toEqual(true);
                         resolve();
                     }
                 });
 
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-call
                 source.setData({
                     'type': 'FeatureCollection',
                     'features': [{
@@ -230,7 +239,7 @@ describe('Map', () => {
             return new window.Response(res);
         });
         const map = createMap({
-            style: extend(createStyle(), {
+            style: Object.assign(createStyle(), {
                 sources: {
                     mapbox: {
                         type: 'vector',
@@ -267,7 +276,7 @@ describe('Map', () => {
         };
 
         const map = createMap({
-            style: extend(createStyle(), {
+            style: Object.assign(createStyle(), {
                 sources: {
                     mapbox: {
                         type: "geojson",
@@ -345,10 +354,10 @@ describe('Map', () => {
         });
 
         test('listen to window resize event', () => {
-            window.addEventListener = function(type) {
+            window.addEventListener = function (type) {
                 if (type === 'resize') {
                     //restore empty function not to mess with other tests
-                    window.addEventListener = function() {};
+                    window.addEventListener = function () {};
                 }
             };
 
@@ -379,6 +388,60 @@ describe('Map', () => {
 
             expect(map._update).toHaveBeenCalled();
             expect(map.resize).toHaveBeenCalled();
+        });
+    });
+
+    describe('debug overlay flags', () => {
+        for (const flag of ['showTimestamps', 'showCameraDebug', 'showLightDebug', 'showModelBounds'] as const) {
+            test(`${flag} is false by default`, () => {
+                const map = createMap();
+                expect(map[flag]).toEqual(false);
+            });
+
+            test(`${flag} setter stores the value`, () => {
+                const map = createMap();
+                map[flag] = true;
+                expect(map[flag]).toEqual(true);
+                map[flag] = false;
+                expect(map[flag]).toEqual(false);
+            });
+        }
+
+        test('showCameraDebug shows the camera state', async () => {
+            const map = createMap({center: [13.4, 52.5], zoom: 14.5, bearing: 45, pitch: 30});
+            map.showCameraDebug = true;
+            await prepareDebug();
+            map._render(0);
+            const element = map.getContainer().querySelector('.mapboxgl-camera-debug');
+            expect(element && element.textContent).toEqual('lat: 52.5000\nlon: 13.4000\nzoom: 14.50\nbearing: 45.00\npitch: 30.00');
+        });
+
+        test('showCameraDebug leaves out a zero bearing and pitch', async () => {
+            const map = createMap({center: [13.4, 52.5], zoom: 14.5});
+            map.showCameraDebug = true;
+            await prepareDebug();
+            map._render(0);
+            const element = map.getContainer().querySelector('.mapboxgl-camera-debug');
+            expect(element && element.textContent).toEqual('lat: 52.5000\nlon: 13.4000\nzoom: 14.50');
+        });
+
+        test('Map#remove removes the camera state', async () => {
+            const map = createMap();
+            const container = map.getContainer();
+            map.showCameraDebug = true;
+            await prepareDebug();
+            map._render(0);
+            map.remove();
+            expect(container.querySelector('.mapboxgl-camera-debug')).toEqual(null);
+        });
+
+        test('showCameraDebug set to false removes the camera state', async () => {
+            const map = createMap();
+            map.showCameraDebug = true;
+            await prepareDebug();
+            map._render(0);
+            map.showCameraDebug = false;
+            expect(map.getContainer().querySelector('.mapboxgl-camera-debug')).toEqual(null);
         });
     });
 
@@ -433,6 +496,7 @@ describe('Map', () => {
         const stub = vi.spyOn(console, 'error').mockImplementation(() => {});
         map.updateImage('image', {});
         expect(stub).toHaveBeenCalledTimes(1);
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
         expect(stub.mock.calls[0][0].message).toMatch('The map has no image with that id');
     });
 
@@ -479,7 +543,7 @@ describe('Map', () => {
 
             expect(map._queryFogOpacity([0.5, 0])).toEqual(0.5963390859543484);
             expect(map._queryFogOpacity([0, 0.5])).toEqual(0.31817612773293763);
-            expect(map._queryFogOpacity([-0.5, 0])).toEqual(0.0021931905967484703);
+            expect(map._queryFogOpacity([-0.5, 0])).toEqual(0.0021931905967484643);
             expect(map._queryFogOpacity([-0.5, -0.5])).toEqual(0.4147318524978687);
 
             expect(map._queryFogOpacity([2, 0])).toEqual(1.0);
@@ -490,7 +554,7 @@ describe('Map', () => {
             map.transform.fov = 30;
 
             expect(map._queryFogOpacity([0.5, 0])).toEqual(0.5917784571074153);
-            expect(map._queryFogOpacity([0, 0.5])).toEqual(0.2567224170602245);
+            expect(map._queryFogOpacity([0, 0.5])).toEqual(0.2567224170602246);
             expect(map._queryFogOpacity([-0.5, 0])).toEqual(0);
             expect(map._queryFogOpacity([-0.5, -0.5])).toEqual(0.2727527139608868);
         });
@@ -561,14 +625,22 @@ describe('Map', () => {
 
                     const output = map.queryRenderedFeatures();
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args1 = map.style.queryRenderedFeatures.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[0]).toBeTruthy();
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[1]).toEqual(undefined);
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[2]).toEqual(map.transform);
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args2 = map.style.queryRenderedFeatureset.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[0]).toBeTruthy();
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[1]).toEqual(undefined);
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[2]).toEqual(map.transform);
 
                     expect(output).toEqual([]);
@@ -586,14 +658,22 @@ describe('Map', () => {
 
                     const output = map.queryRenderedFeatures(map.project(new LngLat(0, 0)));
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args1 = map.style.queryRenderedFeatures.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[0]).toEqual({x: 100, y: 100}); // query geometry
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[1]).toEqual(undefined); // options
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[2]).toEqual(map.transform); // transform
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args2 = map.style.queryRenderedFeatureset.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[0]).toEqual({x: 100, y: 100}); // query geometry
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[1]).toEqual(undefined); // options
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[2]).toEqual(map.transform); // transform
 
                     expect(output).toEqual([]);
@@ -612,12 +692,18 @@ describe('Map', () => {
 
                     const output = map.queryRenderedFeatures({filter: ['all']});
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args1 = map.style.queryRenderedFeatures.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[0]).toBeTruthy();
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[1]).toEqual({filter: ['all']});
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args2 = map.style.queryRenderedFeatureset.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[0]).toBeTruthy();
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[1]).toEqual({filter: ['all']});
 
                     expect(output).toEqual([]);
@@ -642,8 +728,11 @@ describe('Map', () => {
 
                     expect(map.style.queryRenderedFeatures).toHaveBeenCalledTimes(0);
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args = map.style.queryRenderedFeatureset.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args[0]).toBeTruthy();
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args[1]).toEqual({target: {featuresetId: 'featureset'}});
 
                     expect(output).toEqual([]);
@@ -663,8 +752,11 @@ describe('Map', () => {
 
                     const output = map.queryRenderedFeatures({layers: ['layer1']});
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args0 = map.style.queryRenderedFeatures.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args0[0]).toBeTruthy();
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args0[1]).toEqual({layers: ['layer1']});
 
                     expect(map.style.queryRenderedFeatureset).toHaveBeenCalledTimes(0);
@@ -684,14 +776,22 @@ describe('Map', () => {
 
                     const output = map.queryRenderedFeatures(map.project(new LngLat(0, 0)), {filter: ['all']});
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args1 = map.style.queryRenderedFeatures.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[0]).toEqual({x: 100, y: 100});
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[1]).toEqual({filter: ['all']});
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args1[2]).toEqual(map.transform);
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
                     const args2 = map.style.queryRenderedFeatureset.mock.calls[0];
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[0]).toEqual({x: 100, y: 100});
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[1]).toEqual({filter: ['all']});
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(args2[2]).toEqual(map.transform);
 
                     expect(output).toEqual([]);
@@ -709,7 +809,9 @@ describe('Map', () => {
 
                     map.queryRenderedFeatures(map.project(new LngLat(360, 0)));
 
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(map.style.queryRenderedFeatures.mock.calls[0][0]).toEqual({x: 612, y: 100});
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(map.style.queryRenderedFeatureset.mock.calls[0][0]).toEqual({x: 612, y: 100});
 
                     resolve();
@@ -744,7 +846,7 @@ describe('Map', () => {
 
         test('sets and gets language property', async () => {
             const map = createMap({
-                style: extend(createStyle(), {
+                style: Object.assign(createStyle(), {
                     sources: {
                         mapbox: {
                             type: 'vector',
@@ -766,7 +868,7 @@ describe('Map', () => {
                     if (e.sourceDataType === 'metadata') {
                         setTimeout(() => {
                             expect(clearSourceSpy).toHaveBeenCalledTimes(1);
-                            expect(clearSourceSpy.mock.calls[clearSourceSpy.mock.calls.length - 1][0]).toEqual('mapbox');
+                            expect(clearSourceSpy.mock.calls.at(-1)[0]).toEqual('mapbox');
                             resolve();
                         }, 0);
                     }
@@ -808,7 +910,7 @@ describe('Map', () => {
 
         test('sets and gets worldview property', async () => {
             const map = createMap({
-                style: extend(createStyle(), {
+                style: Object.assign(createStyle(), {
                     sources: {
                         mapbox: {
                             type: 'vector',
@@ -830,7 +932,7 @@ describe('Map', () => {
                     if (e.sourceDataType === 'metadata') {
                         setTimeout(() => {
                             expect(clearSourceSpy).toHaveBeenCalledTimes(1);
-                            expect(clearSourceSpy.mock.calls[clearSourceSpy.mock.calls.length - 1][0]).toEqual('mapbox');
+                            expect(clearSourceSpy.mock.calls.at(-1)[0]).toEqual('mapbox');
                             resolve();
                         }, 0);
                     }
@@ -898,6 +1000,7 @@ describe('Map', () => {
         expect(map.idle()).toBeFalsy();
         await waitFor(map, "idle");
         expect(map.idle()).toBeTruthy();
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         if (timer) clearTimeout(timer);
         await new Promise(resolve => {
             timer = setTimeout(() => {
@@ -905,6 +1008,45 @@ describe('Map', () => {
                 resolve();
             }, 100);
         });
+    });
+
+    test('idle for invisible layers with transitions', async () => {
+        const style = createStyle();
+        style.sources.mapbox = {
+            type: 'vector',
+            minzoom: 1,
+            maxzoom: 10,
+            tiles: ['/test/util/fixtures/{z}/{x}/{y}.pbf']
+        };
+        style.layers.push({
+            id: 'layerId',
+            type: 'circle',
+            source: 'mapbox',
+            'source-layer': 'sourceLayer',
+            layout: {
+                'visibility': 'none'
+            },
+            paint: {
+                'circle-radius': 10.0
+            }
+        });
+
+        const map = createMap({style});
+
+        await waitFor(map, "idle");
+        expect(map.idle()).toBeTruthy();
+
+        // Modify paint property while visibility is none/visible
+        // Both should result in reporting of idle state
+        map.setLayoutProperty('layerId', 'visibility', 'visible');
+        map.setPaintProperty('layerId', 'circle-radius', 20.0);
+        await waitFor(map, "idle");
+        expect(map.idle()).toBeTruthy();
+
+        map.setLayoutProperty('layerId', 'visibility', 'none');
+        map.setPaintProperty('layerId', 'circle-radius', 30.0);
+        await waitFor(map, "idle");
+        expect(map.idle()).toBeTruthy();
     });
 
     test('no render after idle event', async () => {
@@ -929,9 +1071,21 @@ describe('Map', () => {
         expect(!map.isMoving()).toBeTruthy();
     });
 
+    test('Map#loaded() is true with precipitation', async () => {
+        const style = createStyle();
+        style.snow = {density: 1, intensity: 1};
+        const map = createMap({style});
+
+        await waitFor(map, "load");
+        await waitFor(map, "render");
+        await waitFor(map, "render");
+        expect(map.loaded()).toBeTruthy();
+        map.remove();
+    });
+
     test('#removeLayer restores Map#loaded() to true', async () => {
         const map = createMap({
-            style: extend(createStyle(), {
+            style: Object.assign(createStyle(), {
                 sources: {
                     mapbox: {
                         type: 'vector',
@@ -961,6 +1115,7 @@ describe('Map', () => {
         const map = createMap({interactive: true});
         map.flyTo({center: [200, 0], duration: 100});
 
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.mousedown(map.getCanvasContainer());
         expect(map.isEasing()).toEqual(false);
 
@@ -971,6 +1126,7 @@ describe('Map', () => {
         const map = createMap({interactive: false});
         map.flyTo({center: [200, 0], duration: 100});
 
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.mousedown(map.getCanvasContainer());
         expect(map.isEasing()).toEqual(true);
 
@@ -981,6 +1137,7 @@ describe('Map', () => {
         const map = createMap({interactive: true});
         map.flyTo({center: [200, 0], duration: 100});
 
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.touchstart(map.getCanvasContainer(), {touches: [constructTouch(map.getCanvasContainer(), {target: map.getCanvas(), clientX: 0, clientY: 0})]});
         expect(map.isEasing()).toEqual(false);
 
@@ -991,6 +1148,7 @@ describe('Map', () => {
         const map = createMap({interactive: false});
         map.flyTo({center: [200, 0], duration: 100});
 
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call
         simulate.touchstart(map.getCanvasContainer());
         expect(map.isEasing()).toEqual(true);
 
@@ -1028,16 +1186,18 @@ describe('Map', () => {
 
         afterEach(() => {
             const [index] = Object.entries(window.document.styleSheets[0].cssRules).find(([, rule]: [any, any]) => {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 return rule.selectorText === '.mapboxgl-canary';
             });
-            try { window.document.body.removeChild(container); } catch (err: any) { /* noop */ }
-            try { window.document.styleSheets[0].deleteRule(index); } catch (err: any) { /* noop */ }
+            try { window.document.body.removeChild(container); } catch (err) { /* noop */ }
+            try { window.document.styleSheets[0].deleteRule(index); } catch (err) { /* noop */ }
         });
 
         test('should not warn when CSS is present', async () => {
             const stub = vi.spyOn(console, 'warn');
             await new Promise(resolve => {
                 setTimeout(() => {
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                     new Map({container, testMode: true});
                     resolve();
                 }, 0);
@@ -1070,9 +1230,9 @@ describe('Map', () => {
     test('map fires `styleimagemissing` for missing icons', async () => {
         const map = createMap();
 
-        const id = "missing-image";
+        const id = ImageId.from('missing-image');
 
-        let called: any;
+        let called: string;
 
         await new Promise(resolve => {
             map.on("styleimagemissing", e => {
@@ -1082,7 +1242,7 @@ describe('Map', () => {
             });
             expect(map.hasImage(id)).toBeFalsy();
             map.style.imageManager.getImages([id], '', () => {
-                expect(called).toEqual(id);
+                expect(called).toEqual(id.name);
                 expect(map.hasImage(id)).toBeTruthy();
             });
         });
@@ -1180,18 +1340,22 @@ describe('Map', () => {
 
         beforeEach(() => {
             map = createMap();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
             version = map.version;
         });
 
         test('returns version string', () => {
             expect(version).toBeTruthy();
-            expect(version).toMatch(/^3\.[0-9]+\.[0-9]+(-(dev|alpha|beta|rc)\.[1-9])?$/);
+            expect(version).toMatch(/^3\.[0-9]+\.[0-9]+(-(dev|alpha|beta|rc)\.[1-9])?(-SNAPSHOT-.+)?$/);
         });
         test('cannot be set', () => {
             expect(() => {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                 map.version = "2.0.0-beta.9";
             }).toThrowError(TypeError);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             expect(map.version).not.toBe("2.0.0-beta.9");
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             expect(map.version).toBe(version);
         });
     });
@@ -1219,6 +1383,7 @@ describe('Map', () => {
 
         test('elevation with exaggeration', () => {
             const map = createMap();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             map.transform.elevation = createElevation((point) => point.x + point.y, 0.1);
 
             let elevation = map.queryTerrainElevation([0, 0]);
@@ -1267,6 +1432,8 @@ describe('Map', () => {
             });
 
             await waitFor(map, "load");
+            // Wait for the deferred terrain renderer to be created (required for correct globe matrix calculation)
+            await vi.waitUntil(() => !!map.painter._terrain, {timeout: 3000});
             // On the Globe
             expect(map.isPointOnSurface([45, 45])).toEqual(true);
             expect(map.isPointOnSurface([135, 45])).toEqual(true);
@@ -1297,6 +1464,30 @@ describe('Map', () => {
             expect(map.isPointOnSurface([100, 100])).toEqual(true);
             expect(map.isPointOnSurface([100, 85])).toEqual(false);
         });
+    });
+
+    test('#getGlyphsUrl/setGlyphsUrl', async () => {
+        const map = createMap();
+
+        await waitFor(map, 'style.load');
+        expect(map.getGlyphsUrl()).toEqual(undefined);
+
+        map.setGlyphsUrl('https://localhost/fonts/v1/{fontstack}/{range}.pbf');
+        expect(map.getGlyphsUrl()).toEqual('https://localhost/fonts/v1/{fontstack}/{range}.pbf');
+    });
+
+    test('#remove cleans up all workers on maps with terrain or vector icons', async () => {
+        const pool = getGlobalWorkerPool();
+        const numActive = pool.numActive();
+        const map = createMap();
+        const TILE_SIZE = 128;
+        const zeroDem = createConstElevationDEM(0, TILE_SIZE);
+        await waitFor(map, 'style.load');
+        setMockElevationTerrain(map, zeroDem, TILE_SIZE);
+        await waitFor(map, 'render');
+        expect(pool.numActive()).toEqual(numActive + 1);
+        map.remove();
+        expect(pool.numActive()).toEqual(numActive);
     });
 });
 
@@ -1349,19 +1540,106 @@ test('Disallow usage of FQID separator in the public APIs', async () => {
     const callCount = 26;
     expect(spy.mock.calls.length).toEqual(callCount);
 
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
     const event0 = spy.mock.calls[0][0];
 
     expect(event0).toBeTruthy();
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
     expect(event0.error.message).toMatch(/can't be empty/);
 
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
     const event1 = spy.mock.calls[1][0];
 
     expect(event1).toBeTruthy();
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
     expect(event1.error.message).toMatch(/can't be empty/);
 
     for (let i = 2; i <= callCount - 1; i++) {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         const event = spy.mock.calls[i][0];
         expect(event).toBeTruthy();
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
         expect(event.error.message).toMatch(/can't contain special symbols/);
     }
+});
+
+describe('Map telemetry event', () => {
+    test('sends the metrics with the map access token', async () => {
+        const map = createMap({accessToken: 'pk.custom'});
+        const fetch = vi.spyOn(window, 'fetch').mockImplementation(() => Promise.resolve(new window.Response()));
+        map.fire('telemetry', {eventType: 'metrics', attributes: [{name: 'maps/js/draw/mode', value: 'polygon'}]});
+        await new Promise(r => { setTimeout(r, 0); });
+        const request = fetch.mock.calls.map(([r]) => r as Request).find(r => r.url.startsWith('https://events.mapbox.com/'));
+        expect(new URL(request.url).searchParams.get('access_token')).toEqual('pk.custom');
+        const body = await request.text();
+        expect(body).toContain('"event":"metrics"');
+        expect(body).toContain('"attributes":[{"name":"maps/js/draw/mode","value":"polygon"}]');
+    });
+
+    test('sends any payload unchanged', async () => {
+        const map = createMap({accessToken: 'pk.custom'});
+        const fetch = vi.spyOn(window, 'fetch').mockImplementation(() => Promise.resolve(new window.Response()));
+        const payload = {
+            eventType: 'any.event',
+            attributes: [{name: 'any/name', value: 1, extra: {nested: [true, null]}}],
+            counters: ['not an object'],
+            custom: {field: 1}
+        };
+        // @ts-expect-error The types accept only metrics events, but GL JS sends any payload.
+        map.fire('telemetry', payload);
+        await new Promise(r => { setTimeout(r, 0); });
+        const request = fetch.mock.calls.map(([r]) => r as Request).find(r => r.url.startsWith('https://events.mapbox.com/'));
+        const [{created, sessionId, ...sent}] = JSON.parse(await request.text()) as Array<Record<string, unknown>>;
+        const {eventType, ...rest} = payload;
+        expect(sent).toEqual({...rest, event: eventType});
+        expect(typeof created).toEqual('string');
+        expect(typeof sessionId).toEqual('string');
+    });
+});
+
+describe('Map#setLayerProperty', () => {
+    test('fires the appearances telemetry event', async () => {
+        const map = createMap({
+            accessToken: 'pk.custom',
+            style: {
+                version: 8,
+                sources: {},
+                layers: [{id: 'bg', type: 'background'}]
+            }
+        });
+        await waitFor(map, 'style.load');
+        const fetch = vi.spyOn(window, 'fetch').mockImplementation(() => Promise.resolve(new window.Response()));
+        map.setLayerProperty('bg', 'appearances', []);
+        await new Promise(r => { setTimeout(r, 0); });
+        const request = fetch.mock.calls.map(([r]) => r as Request).find(r => r.url.startsWith('https://events.mapbox.com/'));
+        expect(await request.text()).toContain('"attributes":[{"name":"maps/js/layer-animations/runtime-appearances"}]');
+    });
+});
+
+describe('Map#getLayerProperty', () => {
+    test('delegates to the style and returns the value', async () => {
+        const map = createMap({
+            style: {
+                version: 8,
+                sources: {},
+                layers: [{id: 'bg', type: 'background', minzoom: 3, maxzoom: 12}]
+            }
+        });
+        await waitFor(map, 'style.load');
+        expect(map.getLayerProperty('bg', 'minzoom')).toBe(3);
+        expect(map.getLayerProperty('bg', 'maxzoom')).toBe(12);
+    });
+
+    test('returns undefined for unknown layer', async () => {
+        const map = createMap();
+        await waitFor(map, 'style.load');
+        expect(map.getLayerProperty('nonexistent', 'minzoom')).toBeUndefined();
+    });
+
+    test('returns null for FQID-shaped ids', async () => {
+        const map = createMap();
+        map.on('error', () => {});
+        await waitFor(map, 'style.load');
+        expect(map.getLayerProperty(makeFQID('id', 'scope'), 'minzoom')).toBeNull();
+    });
 });

@@ -2,31 +2,32 @@ import {getJSON} from '../util/ajax';
 import {getPerformanceMeasurement} from '../util/performance';
 import GeoJSONWrapper from './geojson_wrapper';
 import GeoJSONRT from './geojson_rt';
-import vtpbf from 'vt-pbf';
+import writePbf from './vector_tile_to_pbf';
 import Supercluster from 'supercluster';
-import geojsonvt from 'geojson-vt';
-import assert from 'assert';
+import GeoJSONVT from 'geojson-vt';
+import assert from '../style-spec/util/assert';
 import VectorTileWorkerSource from './vector_tile_worker_source';
 import {createExpression} from '../style-spec/expression/index';
 
 import type {
-    RequestedTileParameters,
-    WorkerTileParameters,
-    WorkerTileCallback,
+    WorkerSourceOptions,
+    WorkerSourceVectorTileRequest,
+    WorkerSourceVectorTileResult,
 } from '../source/worker_source';
-import type Actor from '../util/actor';
-import type StyleLayerIndex from '../style/style_layer_index';
-import type {Feature} from '../style-spec/expression/index';
+import type {Feature} from './geojson_wrapper';
+import type {Feature as ExpressionFeature} from '../style-spec/expression/index';
 import type {LoadVectorDataCallback} from './load_vector_tile';
 import type {RequestParameters, ResponseCallback} from '../util/ajax';
-import type {Callback} from '../types/callback';
+import type {Options as GeoJSONVTOptions} from 'geojson-vt';
 
 export type GeoJSONWorkerOptions = {
     source: string;
     scope: string;
     cluster: boolean;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     superclusterOptions?: any;
-    geojsonVtOptions?: any;
+    geojsonVtOptions?: GeoJSONVTOptions;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     clusterProperties?: any;
     filter?: Array<unknown>;
     dynamic?: boolean;
@@ -38,72 +39,76 @@ export type LoadGeoJSONParameters = GeoJSONWorkerOptions & {
     append?: boolean;
 };
 
-export type LoadGeoJSON = (params: LoadGeoJSONParameters, callback: ResponseCallback<any>) => void;
+type FeatureCollectionOrFeature = GeoJSON.FeatureCollection | GeoJSON.Feature;
+
+type ResourceTiming = Record<string, PerformanceResourceTiming[]>;
+
+export type LoadGeoJSONResult = FeatureCollectionOrFeature & {resourceTiming?: ResourceTiming};
 
 export interface GeoJSONIndex {
-    getTile: (z: number, x: number, y: number) => any;
+    getTileRaw: (z: number, x: number, y: number) => {features: readonly Feature[]} | null;
     // supercluster methods
     getClusterExpansionZoom?: (clusterId: number) => number;
     getChildren?: (clusterId: number) => Array<GeoJSON.Feature>;
     getLeaves?: (clusterId: number, limit: number, offset: number) => Array<GeoJSON.Feature>;
 }
 
-function loadGeoJSONTile(params: RequestedTileParameters, callback: LoadVectorDataCallback): undefined {
-    const canonical = params.tileID.canonical;
+function loadGeoJSONTile(this: GeoJSONWorkerSource, params: WorkerSourceVectorTileRequest, callback: LoadVectorDataCallback): undefined {
+    const canonical = params.tileID!.canonical;
 
     if (!this._geoJSONIndex) {
         callback(null, null); // we couldn't load the file
         return;
     }
 
-    const geoJSONTile = this._geoJSONIndex.getTile(canonical.z, canonical.x, canonical.y);
+    const geoJSONTile = this._geoJSONIndex.getTileRaw(canonical.z, canonical.x, canonical.y);
     if (!geoJSONTile) {
         callback(null, null); // nothing in the given tile
         return;
     }
 
-    const geojsonWrapper = new GeoJSONWrapper(geoJSONTile.features);
+    // HACK: separate elevation features into separate layer
+    const isElevationfeature = (f: Feature) => f.tags && '3d_elevation_id' in f.tags && 'source' in f.tags && f.tags.source === 'elevation';
+    const elevationFeatures = geoJSONTile.features.filter(isElevationfeature);
+
+    let layers: Record<string, readonly Feature[]> = {
+        _geojsonTileLayer: geoJSONTile.features
+    };
+
+    if (elevationFeatures.length > 0) {
+        layers = {
+            _geojsonTileLayer: geoJSONTile.features.filter(f => !isElevationfeature(f)),
+            'hd_road_elevation': elevationFeatures
+        };
+    }
+    const vectorTile = new GeoJSONWrapper(layers);
 
     // Encode the geojson-vt tile into binary vector tile form.  This
     // is a convenience that allows `FeatureIndex` to operate the same way
     // across `VectorTileSource` and `GeoJSONSource` data.
-    let pbf = vtpbf(geojsonWrapper);
-    if (pbf.byteOffset !== 0 || pbf.byteLength !== pbf.buffer.byteLength) {
-        // Compatibility with node Buffer (https://github.com/mapbox/pbf/issues/35)
-        pbf = new Uint8Array(pbf);
-    }
+    const rawData = writePbf(layers).buffer as ArrayBuffer;
 
-    callback(null, {
-        vectorTile: geojsonWrapper,
-        rawData: pbf.buffer
-    });
+    callback(null, {vectorTile, rawData, headers: new Headers()});
 }
 
 /**
  * The {@link WorkerSource} implementation that supports {@link GeoJSONSource}.
  * This class is designed to be easily reused to support custom source types
  * for data formats that can be parsed/converted into an in-memory GeoJSON
- * representation.  To do so, create it with
- * `new GeoJSONWorkerSource(actor, layerIndex, customLoadGeoJSONFunction)`.
- * For a full example, see [mapbox-gl-topojson](https://github.com/developmentseed/mapbox-gl-topojson).
+ * representation.
  *
  * @private
  */
 class GeoJSONWorkerSource extends VectorTileWorkerSource {
-    _geoJSONIndex: GeoJSONIndex;
+    _geoJSONIndex!: GeoJSONIndex | null;
     _dynamicIndex: GeoJSONRT;
 
     /**
-     * @param [loadGeoJSON] Optional method for custom loading/parsing of
-     * GeoJSON based on parameters passed from the main-thread Source.
-     * See {@link GeoJSONWorkerSource#loadGeoJSON}.
      * @private
      */
-    constructor(actor: Actor, layerIndex: StyleLayerIndex, availableImages: Array<string>, isSpriteLoaded: boolean, loadGeoJSON?: LoadGeoJSON | null, brightness?: number | null) {
-        super(actor, layerIndex, availableImages, isSpriteLoaded, loadGeoJSONTile, brightness);
-        if (loadGeoJSON) {
-            this.loadGeoJSON = loadGeoJSON;
-        }
+    constructor(options: WorkerSourceOptions) {
+        super(options);
+        this.loadVectorData = loadGeoJSONTile;
         this._dynamicIndex = new GeoJSONRT();
     }
 
@@ -113,82 +118,75 @@ class GeoJSONWorkerSource extends VectorTileWorkerSource {
      * can correctly serve up tiles.
      *
      * Defers to {@link GeoJSONWorkerSource#loadGeoJSON} for the fetching/parsing,
-     * expecting `callback(error, data)` to be called with either an error or a
+     * expecting the callback to be called with either an error or a
      * parsed GeoJSON object.
      *
      * When `loadData` requests come in faster than they can be processed,
      * they are coalesced into a single request using the latest data.
      * See {@link GeoJSONWorkerSource#coalesce}
      *
-     * @param params
-     * @param callback
      * @private
      */
-    loadData(params: LoadGeoJSONParameters, callback: Callback<{
-        resourceTiming?: {
-            [_: string]: Array<PerformanceResourceTiming>;
-        };
-    }>) {
+    async loadData(params: LoadGeoJSONParameters): Promise<{resourceTiming?: ResourceTiming}> {
         const requestParam = params && params.request;
         const perf = requestParam && requestParam.collectResourceTiming;
 
-        this.loadGeoJSON(params, (err?: Error, data?: GeoJSON.FeatureCollection | GeoJSON.Feature) => {
-            if (err || !data) {
-                return callback(err);
+        this._geoJSONIndex = null;
 
-            } else if (typeof data !== 'object') {
-                return callback(new Error(`Input data given to '${params.source}' is not a valid GeoJSON object.`));
-
-            } else {
-                try {
-                    if (params.filter) {
-                        const compiled = createExpression(params.filter, {type: 'boolean', 'property-type': 'data-driven', overridable: false, transition: false});
-                        if (compiled.result === 'error')
-                            throw new Error(compiled.value.map(err => `${err.key}: ${err.message}`).join(', '));
-
-                        (data as GeoJSON.FeatureCollection).features = (data as GeoJSON.FeatureCollection).features.filter(feature => compiled.value.evaluate({zoom: 0}, feature as unknown as Feature));
-                    }
-
-                    // for GeoJSON sources that are marked as dynamic, we retain the GeoJSON data
-                    // as a id-to-feature map so that we can later update features by id individually
-                    if (params.dynamic) {
-                        if (data.type === 'Feature') data = {type: 'FeatureCollection', features: [data]};
-
-                        if (!params.append) {
-                            this._dynamicIndex.clear();
-                            this.loaded = {};
-                        }
-
-                        this._dynamicIndex.load(data.features, this.loaded);
-
-                        if (params.cluster) data.features = this._dynamicIndex.getFeatures() as unknown as GeoJSON.Feature[];
-
-                    } else {
-                        this.loaded = {};
-                    }
-
-                    this._geoJSONIndex =
-                        params.cluster ? new Supercluster(getSuperclusterOptions(params)).load((data as GeoJSON.FeatureCollection).features as Array<GeoJSON.Feature<GeoJSON.Point, object>>) :
-                        params.dynamic ? this._dynamicIndex :
-                        geojsonvt(data, params.geojsonVtOptions);
-
-                } catch (err: any) {
-                    return callback(err);
-                }
-
-                const result: Record<string, any> = {};
-                if (perf) {
-                    const resourceTimingData = getPerformanceMeasurement(requestParam);
-                    // it's necessary to eval the result of getEntriesByName() here via parse/stringify
-                    // late evaluation in the main thread causes TypeError: illegal invocation
-                    if (resourceTimingData) {
-                        result.resourceTiming = {};
-                        result.resourceTiming[params.source] = JSON.parse(JSON.stringify(resourceTimingData));
-                    }
-                }
-                callback(null, result);
-            }
+        let data = await new Promise<FeatureCollectionOrFeature | null | undefined>((resolve, reject) => {
+            this.loadGeoJSON(params, (err?: Error | null, data?: FeatureCollectionOrFeature | null) => {
+                if (err) reject(err);
+                else resolve(data);
+            });
         });
+
+        if (!data) return {};
+        if (typeof data !== 'object') throw new Error(`Input data given to '${params.source}' is not a valid GeoJSON object.`);
+
+        if (params.filter) {
+            const compiled = createExpression(params.filter, {type: 'boolean', 'property-type': 'data-driven', overridable: false, transition: false});
+            if (compiled.result === 'error')
+                throw new Error(compiled.value.map(err => `${err.key}: ${err.message}`).join(', '));
+
+            (data as GeoJSON.FeatureCollection).features = (data as GeoJSON.FeatureCollection).features.filter(feature => compiled.value.evaluate({zoom: 0}, feature as unknown as ExpressionFeature));
+        }
+
+        // for GeoJSON sources that are marked as dynamic, we retain the GeoJSON data
+        // as a id-to-feature map so that we can later update features by id individually
+        if (params.dynamic) {
+            if (data.type === 'Feature') data = {type: 'FeatureCollection', features: [data]};
+
+            if (!params.append) {
+                this._dynamicIndex.clear();
+                this.loaded = {};
+            }
+
+            this._dynamicIndex.load(data.features, this.loaded);
+
+            if (params.cluster) data.features = this._dynamicIndex.getFeatures() as unknown as GeoJSON.Feature[];
+
+        } else {
+            this.loaded = {};
+        }
+
+        this._geoJSONIndex =
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+            params.cluster ? new Supercluster(getSuperclusterOptions(params)).load((data as GeoJSON.FeatureCollection).features as Array<GeoJSON.Feature<GeoJSON.Point, object>>) :
+            params.dynamic ? this._dynamicIndex :
+            new GeoJSONVT(data, params.geojsonVtOptions);
+
+        const result: {resourceTiming?: ResourceTiming} = {};
+        if (perf) {
+            const resourceTimingData = getPerformanceMeasurement(requestParam);
+            // it's necessary to eval the result of getEntriesByName() here via parse/stringify
+            // late evaluation in the main thread causes TypeError: illegal invocation
+            if (resourceTimingData) {
+                result.resourceTiming = {};
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+                result.resourceTiming[params.source] = JSON.parse(JSON.stringify(resourceTimingData));
+            }
+        }
+        return result;
     }
 
     /**
@@ -197,49 +195,48 @@ class GeoJSONWorkerSource extends VectorTileWorkerSource {
     * If the tile is loaded, uses the implementation in VectorTileWorkerSource.
     * Otherwise, such as after a setData() call, we load the tile fresh.
     *
-    * @param params
-    * @param params.uid The UID for this tile.
     * @private
     */
-    override reloadTile(params: WorkerTileParameters, callback: WorkerTileCallback): void {
+    override async reloadTile(params: WorkerSourceVectorTileRequest): Promise<WorkerSourceVectorTileResult | undefined | null> {
         const loaded = this.loaded,
             uid = params.uid;
 
         if (loaded && loaded[uid]) {
             if (params.partial) {
-                return callback(null, undefined);
+                return;
             }
-            return super.reloadTile(params, callback);
+            return super.reloadTile(params);
         } else {
-            return this.loadTile(params, callback);
+            return this.loadTile(params);
         }
     }
 
     /**
-     * Fetch and parse GeoJSON according to the given params.  Calls `callback`
-     * with `(err, data)`, where `data` is a parsed GeoJSON object.
+     * Fetch and parse GeoJSON according to the given params.
      *
      * GeoJSON is loaded and parsed from `params.url` if it exists, or else
      * expected as a literal (string or object) `params.data`.
      *
-     * @param params
-     * @param [params.url] A URL to the remote GeoJSON data.
-     * @param [params.data] Literal GeoJSON data. Must be provided if `params.url` is not.
      * @private
      */
-    loadGeoJSON(params: LoadGeoJSONParameters, callback: ResponseCallback<any>): void {
+    loadGeoJSON(params: LoadGeoJSONParameters, callback: ResponseCallback<FeatureCollectionOrFeature>): void {
         // Because of same origin issues, urls must either include an explicit
         // origin or absolute path.
         // ie: /foo/bar.json or http://example.com/bar.json
         // but not ../foo/bar.json
         if (params.request) {
-            getJSON(params.request, callback);
+            getJSON<FeatureCollectionOrFeature>(params.request)
+                .then(({data}) => callback(null, data))
+                .catch((err: Error) => callback(err));
         } else if (typeof params.data === 'string') {
-            try {
-                return callback(null, JSON.parse(params.data));
-            } catch (e: any) {
-                return callback(new Error(`Input data given to '${params.source}' is not a valid GeoJSON object.`));
-            }
+            // delay loading by one tick to hopefully let GC clean up the previous index (if present)
+            setTimeout(() => {
+                try {
+                    return callback(null, JSON.parse(params.data!) as FeatureCollectionOrFeature);
+                } catch (e) {
+                    return callback(new Error(`Input data given to '${params.source}' is not a valid GeoJSON object.`));
+                }
+            }, 0);
         } else {
             return callback(new Error(`Input data given to '${params.source}' is not a valid GeoJSON object.`));
         }
@@ -247,34 +244,22 @@ class GeoJSONWorkerSource extends VectorTileWorkerSource {
 
     getClusterExpansionZoom(params: {
         clusterId: number;
-    }, callback: Callback<number>) {
-        try {
-            callback(null, this._geoJSONIndex.getClusterExpansionZoom(params.clusterId));
-        } catch (e: any) {
-            callback(e);
-        }
+    }): number {
+        return this._geoJSONIndex!.getClusterExpansionZoom!(params.clusterId);
     }
 
     getClusterChildren(params: {
         clusterId: number;
-    }, callback: Callback<Array<GeoJSON.Feature>>) {
-        try {
-            callback(null, this._geoJSONIndex.getChildren(params.clusterId));
-        } catch (e: any) {
-            callback(e);
-        }
+    }): Array<GeoJSON.Feature> {
+        return this._geoJSONIndex!.getChildren!(params.clusterId);
     }
 
     getClusterLeaves(params: {
         clusterId: number;
         limit: number;
         offset: number;
-    }, callback: Callback<Array<GeoJSON.Feature>>) {
-        try {
-            callback(null, this._geoJSONIndex.getLeaves(params.clusterId, params.limit, params.offset));
-        } catch (e: any) {
-            callback(e);
-        }
+    }): Array<GeoJSON.Feature> {
+        return this._geoJSONIndex!.getLeaves!(params.clusterId, params.limit, params.offset);
     }
 }
 
@@ -282,15 +267,20 @@ function getSuperclusterOptions({
     superclusterOptions,
     clusterProperties,
 }: LoadGeoJSONParameters) {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-return
     if (!clusterProperties || !superclusterOptions) return superclusterOptions;
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const mapExpressions: Record<string, any> = {};
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const reduceExpressions: Record<string, any> = {};
-    const globals = {accumulated: null, zoom: 0};
-    const feature = {properties: null};
+    const globals: {accumulated: unknown; zoom: number} = {accumulated: null, zoom: 0};
+    const feature: {properties: Record<string, unknown> | null} = {properties: null};
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
     const propertyNames = Object.keys(clusterProperties);
 
     for (const key of propertyNames) {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
         const [operator, mapExpression] = clusterProperties[key];
 
         const mapExpressionParsed = createExpression(mapExpression);
@@ -304,22 +294,28 @@ function getSuperclusterOptions({
         reduceExpressions[key] = reduceExpressionParsed.value;
     }
 
-    superclusterOptions.map = (pointProperties) => {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    superclusterOptions.map = (pointProperties: Record<string, unknown>) => {
         feature.properties = pointProperties;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const properties: Record<string, any> = {};
         for (const key of propertyNames) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             properties[key] = mapExpressions[key].evaluate(globals, feature);
         }
         return properties;
     };
-    superclusterOptions.reduce = (accumulated, clusterProperties) => {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    superclusterOptions.reduce = (accumulated: Record<string, unknown>, clusterProperties: Record<string, unknown>) => {
         feature.properties = clusterProperties;
         for (const key of propertyNames) {
             globals.accumulated = accumulated[key];
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call
             accumulated[key] = reduceExpressions[key].evaluate(globals, feature);
         }
     };
 
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-return
     return superclusterOptions;
 }
 

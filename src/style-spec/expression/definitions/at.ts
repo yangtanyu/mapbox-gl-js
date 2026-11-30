@@ -18,9 +18,8 @@ class At implements Expression {
         this.input = input;
     }
 
-    static parse(args: ReadonlyArray<unknown>, context: ParsingContext): At | null | undefined {
+    static parse(args: ReadonlyArray<unknown>, context: ParsingContext): At | null | void {
         if (args.length !== 3)
-        // @ts-expect-error - TS2322 - Type 'void' is not assignable to type 'At'.
             return context.error(`Expected 2 arguments, but found ${args.length - 1} instead.`);
 
         const index = context.parse(args[1], 1, NumberType);
@@ -28,7 +27,7 @@ class At implements Expression {
 
         if (!index || !input) return null;
 
-        const t: ArrayType = (input.type as any);
+        const t = input.type as ArrayType;
         return new At(t.itemType, index, input);
     }
 
@@ -37,31 +36,18 @@ class At implements Expression {
         const array = (this.input.evaluate(ctx) as Array<Value>);
 
         if (index < 0) {
-            throw new RuntimeError(`Array index out of bounds: ${index} < 0.`);
+            throw new RuntimeError(`Array index out of bounds: negative index`);
         }
 
-        if (index > array.length - 1) {
-            throw new RuntimeError(`Array index out of bounds: ${index} > ${array.length - 1}.`);
+        if (index >= array.length) {
+            throw new RuntimeError(`Array index out of bounds: index exceeds array size`);
         }
 
-        if (index === Math.floor(index)) {
-            return array[index];
+        if (index !== Math.floor(index)) {
+            throw new RuntimeError(`Array index must be an integer. Use at-interpolated for fractional indices`);
         }
 
-        // Interpolation logic for non-integer indices
-        const lowerIndex = Math.floor(index);
-        const upperIndex = Math.ceil(index);
-
-        const lowerValue = array[lowerIndex];
-        const upperValue = array[upperIndex];
-
-        if (typeof lowerValue !== 'number' || typeof upperValue !== 'number') {
-            throw new RuntimeError(`Cannot interpolate between non-number values at index ${index}.`);
-        }
-
-        // Linear interpolation
-        const fraction = index - lowerIndex;
-        return lowerValue * (1 - fraction) + upperValue * fraction;
+        return array[index]!;
     }
 
     eachChild(fn: (_: Expression) => void) {

@@ -27,10 +27,10 @@ export function getScaleAdjustment(transform: Transform): number {
 
 export function getProjectionAdjustmentInverted(transform: Transform): mat2 {
     const m = getProjectionAdjustments(transform, true);
-    return mat2.invert([] as unknown as mat2, [
-        m[0], m[1],
-        m[4], m[5]]
-    );
+    return mat2.invert([], [
+        m[0]!, m[1]!,
+        m[4]!, m[5]!]
+    )!;
 }
 
 export function getProjectionInterpolationT(
@@ -47,7 +47,7 @@ export function getProjectionInterpolationT(
     // The interpolation ranges are manually defined based on what makes
     // sense in a 1024px wide map. Adjust the ranges to the current size
     // of the map. The smaller the map, the earlier you can start unskewing.
-    const rangeAdjustment = Math.log(size / 1024) / Math.LN2;
+    const rangeAdjustment = Math.log2(size / 1024);
     const zoomA = range[0] + rangeAdjustment;
     const zoomB = range[1] + rangeAdjustment;
     const t = smoothstep(zoomA, zoomB, zoom);
@@ -80,7 +80,7 @@ export function getZoomAdjustment(projection: Projection, loc: LngLat) {
 
     const scale = Math.sqrt((mdx * mdx + mdy * mdy) / (pdx * pdx + pdy * pdy));
 
-    return Math.log(scale) / Math.LN2;
+    return Math.log2(scale);
 }
 
 function getShearAdjustment(projection: Projection, zoom: number, loc: LngLat, interpT: number, withoutRotation?: boolean) {
@@ -130,11 +130,11 @@ function getShearAdjustment(projection: Projection, zoom: number, loc: LngLat, i
 
     const scale = Math.abs(delta3.x) / Math.abs(delta4.y);
 
-    const unrotate = mat4.identity([] as any);
+    const unrotate = mat4.identity([]);
     mat4.rotateZ(unrotate, unrotate, (-angleAdjust) * (1 - (withoutRotation ? 0 : interpT)));
 
     // unskew
-    const shear = mat4.identity([] as any);
+    const shear = mat4.identity([]);
     mat4.scale(shear, shear, [1, 1 - (1 - scale) * interpT, 1]);
     shear[4] = -delta4.x / delta4.y * interpT;
 

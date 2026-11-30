@@ -86,17 +86,17 @@ const hillshadeUniformValues = (
     }
     const align = !painter.options.moving;
     return {
-        'u_matrix': (matrix ? matrix : painter.transform.calculateProjMatrix(tile.tileID.toUnwrapped(), align)) as Float32Array,
+        'u_matrix': (matrix ? matrix : painter.transform.calculateProjMatrix(tile.tileID.toUnwrapped(), align)),
         'u_image': 0,
         'u_latrange': getTileLatRange(painter, tile.tileID),
         'u_light': [layer.paint.get('hillshade-exaggeration'), azimuthal],
 
-        'u_shadow': shadow.toRenderColor(shadowIgnoreLut ? null : layer.lut),
+        'u_shadow': shadow.toPremultipliedRenderColor(shadowIgnoreLut ? null : layer.lut),
 
-        'u_highlight': highlight.toRenderColor(highlightIgnoreLut ? null : layer.lut),
+        'u_highlight': highlight.toPremultipliedRenderColor(highlightIgnoreLut ? null : layer.lut),
         'u_emissive_strength': emissiveStrength,
 
-        'u_accent': accent.toRenderColor(accentIgnoreLut ? null : layer.lut)
+        'u_accent': accent.toPremultipliedRenderColor(accentIgnoreLut ? null : layer.lut)
     };
 };
 

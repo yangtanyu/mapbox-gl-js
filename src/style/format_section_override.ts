@@ -1,4 +1,4 @@
-import assert from 'assert';
+import assert from '../style-spec/util/assert';
 import {NullType} from '../style-spec/expression/types';
 import {register} from '../util/web_worker_transfer';
 
@@ -24,7 +24,7 @@ export default class FormatSectionOverride<T> implements Expression {
         if (ctx.formattedSection) {
             const overrides = this.defaultValue.property.overrides;
             if (overrides && overrides.hasOverride(ctx.formattedSection)) {
-                return overrides.getOverride(ctx.formattedSection);
+                return overrides.getOverride(ctx.formattedSection) as T;
             }
         }
 
@@ -38,7 +38,7 @@ export default class FormatSectionOverride<T> implements Expression {
 
     eachChild(fn: (_: Expression) => void) {
         if (!this.defaultValue.isConstant()) {
-            const expr: ZoomConstantExpression<'source'> = ((this.defaultValue.value) as any);
+            const expr: ZoomConstantExpression<'source'> = this.defaultValue.value as ZoomConstantExpression<'source'>;
             fn(expr._styleExpression.expression);
         }
     }

@@ -3,7 +3,13 @@
   "metadata": {
     "test": {
       "height": 256,
-      "allowed": 0.001
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPSNAT-2397"],
+      "skip-test": [
+        {"platform-tag-contains": "native", "reason": "not-implemented: background-pitch-alignment - MAPSNAT-2397"}
+      ],
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.001}
+      ]
     }
   },
   "sources": {
@@ -83,7 +89,7 @@
       }
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "pitch": 75,
   "zoom": 18,
   "layers": [
@@ -99,7 +105,7 @@
       "type": "fill-extrusion",
       "source": "geojson",
       "paint": {
-        "fill-extrusion-pattern": "generic_icon",
+        "fill-extrusion-pattern": "information",
         "fill-extrusion-height": 10
       }
     },

@@ -1,25 +1,13 @@
 import styleSpec from '../style-spec/reference/latest';
-import {extend} from '../util/util';
-import {Evented} from '../util/evented';
-import {
-    validateStyle,
-    validateLight,
-    emitValidationErrors
-} from './validate_style';
-import {
-    Properties,
-    Transitionable,
-    DataConstantProperty,
-    PositionProperty
-} from './properties';
+import {validateLight} from './validate_style';
+import {Properties, DataConstantProperty, PositionProperty} from './properties';
+import {StyleProperties} from './style_properties';
 
 import type Color from '../style-spec/util/color';
-import type EvaluationParameters from './evaluation_parameters';
 import type {StyleSetterOptions} from '../style/style';
-import type {TransitionParameters,
-    Transitioning,
-    PossiblyEvaluated} from './properties';
+import type {PropertyValueSpecifications} from './properties';
 import type {LightSpecification} from '../style-spec/types';
+import type {StylePropertySpecification} from '../style-spec/style-spec';
 
 type Props = {
     ["anchor"]: DataConstantProperty<'map' | 'viewport'>;
@@ -28,73 +16,39 @@ type Props = {
     ["intensity"]: DataConstantProperty<number>;
 };
 
+const lightReference = styleSpec.light as Record<keyof Props, StylePropertySpecification>;
+
 let properties: Properties<Props>;
 const getProperties = (): Properties<Props> => properties || (properties = new Properties({
-    "anchor": new DataConstantProperty(styleSpec.light.anchor),
-    "position": new PositionProperty(styleSpec.light.position),
-    "color": new DataConstantProperty(styleSpec.light.color),
-    "intensity": new DataConstantProperty(styleSpec.light.intensity),
+    "anchor": new DataConstantProperty(lightReference.anchor),
+    "position": new PositionProperty(lightReference.position),
+    "color": new DataConstantProperty(lightReference.color),
+    "intensity": new DataConstantProperty(lightReference.intensity),
 }));
 
 /*
  * Represents the light used to light extruded features.
  * Note that these lights are part of the legacy light API.
  */
-class Light extends Evented {
-    _transitionable: Transitionable<Props>;
-    _transitioning: Transitioning<Props>;
-    properties: PossiblyEvaluated<Props>;
-    id: string;
+class Light extends StyleProperties<Props> {
+    id!: string;
 
     constructor(lightOptions?: LightSpecification, id: string = "flat") {
-        super();
-        this._transitionable = new Transitionable(getProperties());
+        super(getProperties());
         this.setLight(lightOptions, id);
-        this._transitioning = this._transitionable.untransitioned();
+        this._transitionable.snap();
     }
 
     getLight(): LightSpecification {
-        return this._transitionable.serialize() as any;
+        return this._transitionable.serialize();
     }
 
     setLight(light: LightSpecification | null | undefined, id: string, options: StyleSetterOptions = {}) {
         if (this._validate(validateLight, light, options)) {
             return;
         }
-        // @ts-expect-error - TS2345 - Argument of type 'LightSpecification' is not assignable to parameter of type 'PropertyValueSpecifications<Props>'.
-        this._transitionable.setTransitionOrValue(light);
+        this._setValues(light! as PropertyValueSpecifications<Props>);
         this.id = id;
-    }
-
-    updateTransitions(parameters: TransitionParameters) {
-        this._transitioning = this._transitionable.transitioned(parameters, this._transitioning);
-    }
-
-    hasTransition(): boolean {
-        return this._transitioning.hasTransition();
-    }
-
-    recalculate(parameters: EvaluationParameters) {
-        this.properties = this._transitioning.possiblyEvaluate(parameters);
-    }
-
-    _validate(
-        validate: any,
-        value: unknown,
-        options?: {
-            validate?: boolean;
-        },
-    ): boolean {
-        if (options && options.validate === false) {
-            return false;
-        }
-
-        return emitValidationErrors(this, validate.call(validateStyle, extend({
-            value,
-            // Workaround for https://github.com/mapbox/mapbox-gl-js/issues/2407
-            style: {glyphs: true, sprite: true},
-            styleSpec
-        })));
     }
 }
 

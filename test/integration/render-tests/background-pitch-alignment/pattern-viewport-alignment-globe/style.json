@@ -4,14 +4,20 @@
     "test": {
       "width": 512,
       "height": 256,
-      "allowed": 0.0006,
       "operations": [
         ["setProjection", "globe"],
         ["wait"]
+      ],
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPSNAT-2397"],
+      "skip-test": [
+        {"platform-tag-contains": "native", "reason": "not-implemented: background-pitch-alignment - MAPSNAT-2397"}
+      ],
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.0006}
       ]
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "sources": {
     "satellite": {
       "type": "raster",
@@ -36,7 +42,7 @@
       "type": "background",
       "paint": {
         "background-pitch-alignment": "viewport",
-        "background-pattern": "cemetery_icon"
+        "background-pattern": "cemetery"
       }
     }
   ]

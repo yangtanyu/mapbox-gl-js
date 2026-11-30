@@ -3,9 +3,9 @@ import {getLayoutProperties, getPaintProperties} from './sky_style_layer_propert
 import {renderColorRamp} from '../../util/color_ramp';
 import {warnOnce, degToRad} from '../../util/util';
 import {vec3, quat} from 'gl-matrix';
-import assert from 'assert';
+import assert from '../../style-spec/util/assert';
 
-import type {Transitionable, Transitioning, PossiblyEvaluated, ConfigOptions} from '../properties';
+import type {PossiblyEvaluated, ConfigOptions} from '../properties';
 import type {PaintProps} from './sky_style_layer_properties';
 import type Texture from '../../render/texture';
 import type Painter from '../../render/painter';
@@ -15,10 +15,11 @@ import type {RGBAImage} from '../../util/image';
 import type SkyboxGeometry from '../../render/skybox_geometry';
 import type {Position} from '../../util/util';
 import type {LUT} from "../../util/lut";
+import type {ProgramName} from '../../render/program';
 
 function getCelestialDirection(azimuth: number, altitude: number, leftHanded: boolean): [number, number, number] {
     const up: [number, number, number] = [0, 0, 1];
-    const rotation = quat.identity([] as any);
+    const rotation = quat.identity([]);
 
     quat.rotateY(rotation, rotation, leftHanded ? -degToRad(azimuth) + Math.PI : degToRad(azimuth));
     quat.rotateX(rotation, rotation, -degToRad(altitude));
@@ -28,19 +29,19 @@ function getCelestialDirection(azimuth: number, altitude: number, leftHanded: bo
 }
 
 class SkyLayer extends StyleLayer {
-    override _transitionablePaint: Transitionable<PaintProps>;
-    override _transitioningPaint: Transitioning<PaintProps>;
-    override paint: PossiblyEvaluated<PaintProps>;
-    _lightPosition: Position;
+    override type!: 'sky';
+
+    override paint!: PossiblyEvaluated<PaintProps>;
+    _lightPosition!: Position;
 
     skyboxFbo: Framebuffer | null | undefined;
     skyboxTexture: WebGLTexture | null | undefined;
     _skyboxInvalidated: boolean | null | undefined;
 
-    colorRamp: RGBAImage;
+    colorRamp!: RGBAImage;
     colorRampTexture: Texture | null | undefined;
 
-    skyboxGeometry: SkyboxGeometry;
+    skyboxGeometry!: SkyboxGeometry;
 
     constructor(layer: LayerSpecification, scope: string, lut: LUT | null, options?: ConfigOptions | null) {
         const properties = {
@@ -49,6 +50,18 @@ class SkyLayer extends StyleLayer {
         };
         super(layer, properties, scope, lut, options);
         this._updateColorRamp();
+    }
+
+    override _clear() {
+        if (this.skyboxFbo) {
+            this.skyboxFbo.destroy();
+            this.skyboxFbo = null;
+        }
+        if (this.colorRampTexture) {
+            this.colorRampTexture.destroy();
+            this.colorRampTexture = null;
+        }
+        this._skyboxInvalidated = true;
     }
 
     override _handleSpecialPaintPropertyUpdate(name: string) {
@@ -63,7 +76,7 @@ class SkyLayer extends StyleLayer {
     }
 
     _updateColorRamp() {
-        const expression = this._transitionablePaint._values['sky-gradient'].value.expression;
+        const expression = this.getPaintPropertyValue('sky-gradient')!.expression;
         this.colorRamp = renderColorRamp({
             expression,
             evaluationKey: 'skyRadialProgress'
@@ -121,7 +134,7 @@ class SkyLayer extends StyleLayer {
         return true;
     }
 
-    override getProgramIds(): string[] | null {
+    override getProgramIds(): ProgramName[] | null {
         const type = this.paint.get('sky-type');
         if (type === 'atmosphere') {
             return ['skyboxCapture', 'skybox'];

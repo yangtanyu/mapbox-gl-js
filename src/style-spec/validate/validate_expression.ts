@@ -4,17 +4,32 @@ import {deepUnbundle} from '../util/unbundle_jsonlint';
 import {isStateConstant, isGlobalPropertyConstant, isFeatureConstant} from '../expression/is_constant';
 import CompoundExpression from '../expression/compound_expression';
 
+import type {StylePropertySpecification} from '../style-spec';
 import type {Expression} from '../expression/expression';
+import type {StyleReference} from '../reference/latest';
+import type {StyleSpecification} from '../types';
 
-export default function validateExpression(options: any): Array<ValidationError> {
-    const expression = (options.expressionContext === 'property' ? createPropertyExpression : createExpression)(deepUnbundle(options.value), options.valueSpec);
+export type ExpressionValidatorOptions = {
+    key: string;
+    value: unknown;
+    valueSpec?: Partial<StylePropertySpecification>;
+    propertyKey?: 'text-font';
+    propertyType?: 'layout' | 'paint' | 'filter';
+    style?: Partial<StyleSpecification>;
+    styleSpec?: StyleReference;
+    expressionContext?: 'property' | 'filter' | 'cluster-initial' | 'cluster-reduce' | 'cluster-map' | 'appearance';
+};
+
+export default function validateExpression(options: ExpressionValidatorOptions): ValidationError[] {
+    const expression = (options.expressionContext === 'property' ? createPropertyExpression : createExpression)(deepUnbundle(options.value), options.valueSpec as StylePropertySpecification);
     if (expression.result === 'error') {
         return expression.value.map((error) => {
             return new ValidationError(`${options.key}${error.key}`, options.value, error.message);
         });
     }
 
-    const expressionObj = (expression.value as any).expression || (expression.value as any)._styleExpression.expression;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
+    const expressionObj: Expression = (expression.value as any).expression || (expression.value as any)._styleExpression.expression;
 
     if (options.expressionContext === 'property' && (options.propertyKey === 'text-font') &&
         !expressionObj.outputDefined()) {
@@ -30,6 +45,10 @@ export default function validateExpression(options: any): Array<ValidationError>
         return disallowedFilterParameters(expressionObj, options);
     }
 
+    if (options.expressionContext === 'appearance') {
+        return checkDisallowedAppearancesParameters(expressionObj, options);
+    }
+
     if (options.expressionContext && options.expressionContext.indexOf('cluster') === 0) {
         if (!isGlobalPropertyConstant(expressionObj, ['zoom', 'feature-state'])) {
             return [new ValidationError(options.key, options.value, '"zoom" and "feature-state" expressions are not supported with cluster properties.')];
@@ -42,7 +61,8 @@ export default function validateExpression(options: any): Array<ValidationError>
     return [];
 }
 
-export function disallowedFilterParameters(e: Expression, options: any): Array<ValidationError> {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function disallowedFilterParameters(e: Expression, options: any): ValidationError[] {
     const disallowedParameters = new Set([
         'zoom',
         'feature-state',
@@ -50,8 +70,11 @@ export function disallowedFilterParameters(e: Expression, options: any): Array<V
         'distance-from-center'
     ]);
 
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
     if (options.valueSpec && options.valueSpec.expression) {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
         for (const param of options.valueSpec.expression.parameters) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
             disallowedParameters.delete(param);
         }
     }
@@ -59,15 +82,56 @@ export function disallowedFilterParameters(e: Expression, options: any): Array<V
     if (disallowedParameters.size === 0) {
         return [];
     }
-    const errors = [];
+    const errors: ValidationError[] = [];
 
     if (e instanceof CompoundExpression) {
         if (disallowedParameters.has(e.name)) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
             return [new ValidationError(options.key, options.value, `["${e.name}"] expression is not supported in a filter for a ${options.object.type} layer with id: ${options.object.id}`)];
         }
     }
     e.eachChild((arg) => {
         errors.push(...disallowedFilterParameters(arg, options));
+    });
+
+    return errors;
+}
+
+const FEATURE_OPERATORS: ReadonlySet<string> = new Set(['get', 'has', 'properties', 'geometry-type', 'id']);
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function checkDisallowedAppearancesParameters(e: Expression, options: any): ValidationError[] {
+    const disallowedParameters = new Set([
+        'zoom', 'pitch', 'distance-from-center',
+        'feature', 'feature-state',
+        'measure-light',
+        'heatmap-density', 'line-progress',
+        'raster-value', 'raster-particle-speed', 'sky-radial-progress',
+    ]);
+
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    if (options.valueSpec && options.valueSpec.expression) {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+        for (const param of options.valueSpec.expression.parameters) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+            disallowedParameters.delete(param);
+        }
+    }
+
+    if (disallowedParameters.size === 0) {
+        return [];
+    }
+    const errors: ValidationError[] = [];
+
+    if (e instanceof CompoundExpression) {
+        const param = FEATURE_OPERATORS.has(e.name) ? 'feature' : e.name;
+        if (disallowedParameters.has(param)) {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
+            return [new ValidationError(options.key, options.value, `["${e.name}"] is not an allowed parameter`)];
+        }
+    }
+    e.eachChild((arg) => {
+        errors.push(...checkDisallowedAppearancesParameters(arg, options));
     });
 
     return errors;

@@ -1,0 +1,121 @@
+// Generated from cold loads; do not edit.
+import type {ProgramSteps} from './precompile_step_costs';
+
+export type PrecompileZoomGroup = {name: string; min: number; max: number};
+export type PrecompileListEntry = {key: string; steps: ProgramSteps};
+export type PrecompileList = {idleWindow: number; entries: Array<PrecompileListEntry>};
+export type PrecompileStyleLists = {defaultZoom: number; zoomGroups: Array<PrecompileZoomGroup>; lists: Record<string, PrecompileList>};
+
+const STANDARD: Record<string, PrecompileList> = {
+    flat: {idleWindow: 863, entries: [
+        {key: 'clippingMask', steps: [4, 4, 2]},
+        {key: 'background/LIGHTING_3D_MODE', steps: [9, 15, 2]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-color/u_fill-opacity/u_fill-outline-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/LIGHTING_3D_MODE', steps: [13, 12, 3]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-opacity/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/z_fill-color/z_fill-outline-color/LIGHTING_3D_MODE', steps: [14, 21, 2]},
+        {key: 'fill//a_fill-color/a_fill-outline-color/u_fill-bridge-guard-rail-color/u_fill-opacity/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/LIGHTING_3D_MODE', steps: [7, 5, 2]},
+        {key: 'fill//a_fill-color/a_fill-outline-color/u_fill-bridge-guard-rail-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/z_fill-opacity/LIGHTING_3D_MODE', steps: [14, 25, 2]},
+        {key: 'line/LIGHTING_3D_MODE/MAX_UBO_SIZE_VEC4', steps: [99, 198, 169]},
+        {key: 'groundShadow/RENDER_SHADOWS', steps: [35, 15, 5]},
+        {key: 'symbol/LIGHTING_3D_MODE/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [36, 203, 4]},
+        {key: 'symbol/LIGHTING_3D_MODE/Z_OFFSET/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [10, 201, 4]},
+    ]},
+    globe: {idleWindow: 1182, entries: [
+        {key: 'clippingMask', steps: [5, 4, 2]},
+        {key: 'stars', steps: [11, 13, 2]},
+        {key: 'globeAtmosphere/FOG/PROJECTION_GLOBE_VIEW/FOG', steps: [64, 14, 3]},
+        {key: 'globeAtmosphere/FOG/PROJECTION_GLOBE_VIEW/FOG/ALPHA_PASS', steps: [65, 6, 3]},
+        {key: 'background/USE_MRT1', steps: [9, 9, 2]},
+        {key: 'globeRaster/LIGHTING_3D_MODE/LIGHTING_3D_ALPHA_EMISSIVENESS/TERRAIN/FOG/PROJECTION_GLOBE_VIEW', steps: [54, 79, 4]},
+        {key: 'globeRaster/LIGHTING_3D_MODE/LIGHTING_3D_ALPHA_EMISSIVENESS/TERRAIN/FOG/GLOBE_POLES/PROJECTION_GLOBE_VIEW', steps: [11, 38, 5]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-color/u_fill-opacity/u_fill-outline-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/USE_MRT1', steps: [11, 13, 3]},
+        {key: 'fill//a_fill-color/a_fill-outline-color/u_fill-bridge-guard-rail-color/u_fill-opacity/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/USE_MRT1', steps: [11, 21, 3]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-opacity/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/z_fill-color/z_fill-outline-color/USE_MRT1', steps: [6, 6, 3]},
+        {key: 'line/RENDER_TO_TEXTURE/MAX_UBO_SIZE_VEC4/USE_MRT1', steps: [95, 163, 133]},
+        {key: 'symbol/LIGHTING_3D_MODE/TERRAIN/PROJECTION_GLOBE_VIEW/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [36, 313, 6]},
+    ]},
+    terrain: {idleWindow: 851, entries: [
+        {key: 'clippingMask', steps: [4, 4, 1]},
+        {key: 'background/LIGHTING_3D_MODE', steps: [9, 14, 2]},
+        {key: 'background/USE_MRT1', steps: [10, 9, 2]},
+        {key: 'terrainRaster/LIGHTING_3D_MODE/LIGHTING_3D_ALPHA_EMISSIVENESS/TERRAIN', steps: [21, 26, 3]},
+        {key: 'fill//a_fill-color/a_fill-outline-color/u_fill-bridge-guard-rail-color/u_fill-opacity/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/USE_MRT1', steps: [12, 22, 3]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-color/u_fill-opacity/u_fill-outline-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/USE_MRT1', steps: [11, 13, 3]},
+        {key: 'fill//a_fill-color/a_fill-outline-color/u_fill-bridge-guard-rail-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/z_fill-opacity/USE_MRT1', steps: [12, 22, 2]},
+        {key: 'line/RENDER_TO_TEXTURE/MAX_UBO_SIZE_VEC4/USE_MRT1', steps: [96, 156, 130]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-opacity/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/z_fill-color/z_fill-outline-color/USE_MRT1', steps: [6, 6, 4]},
+        {key: 'symbol/LIGHTING_3D_MODE/TERRAIN/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [36, 233, 4]},
+        {key: 'symbol/LIGHTING_3D_MODE/TERRAIN/Z_OFFSET/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [9, 230, 6]},
+    ]},
+    landmarks: {idleWindow: 866, entries: [
+        {key: 'clippingMask', steps: [4, 4, 2]},
+        {key: 'background/LIGHTING_3D_MODE', steps: [9, 15, 2]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-color/u_fill-opacity/u_fill-outline-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/LIGHTING_3D_MODE', steps: [13, 13, 2]},
+        {key: 'fill//a_fill-color/a_fill-outline-color/u_fill-bridge-guard-rail-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/z_fill-opacity/LIGHTING_3D_MODE', steps: [14, 22, 3]},
+        {key: 'fill//a_fill-color/a_fill-outline-color/u_fill-bridge-guard-rail-color/u_fill-opacity/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/LIGHTING_3D_MODE', steps: [13, 21, 3]},
+        {key: 'groundShadow/RENDER_SHADOWS/NORMAL_OFFSET', steps: [36, 13, 3]},
+        {key: 'line/LIGHTING_3D_MODE/MAX_UBO_SIZE_VEC4', steps: [99, 197, 170]},
+        {key: 'modelDepth', steps: [8, 10, 4]},
+        {key: 'circle//u_circle-blur/u_circle-color/u_circle-opacity/u_circle-radius/u_circle-stroke-color/u_circle-stroke-opacity/u_circle-stroke-width/LIGHTING_3D_MODE/PITCH_WITH_MAP/SCALE_WITH_MAP/DEPTH_D24', steps: [27, 20, 2]},
+        {key: 'model/LIGHTING_3D_MODE/HAS_TEXTURE_u_occlusionTexture/HAS_ATTRIBUTE_a_uv_2f/HAS_ATTRIBUTE_a_normal_4n/HAS_ATTRIBUTE_a_feature/UNPREMULT_TEXTURE_IN_SHADER/RENDER_SHADOWS/NORMAL_OFFSET/SHADOWS_SINGLE_CASCADE/OCCLUSION_TEXTURE_TRANSFORM', steps: [105, 68, 52]},
+        {key: 'model/LIGHTING_3D_MODE/HAS_ATTRIBUTE_a_color_4f/HAS_ATTRIBUTE_a_feature/RENDER_SHADOWS/SHADOWS_SINGLE_CASCADE', steps: [139, 57, 44]},
+        {key: 'symbol/LIGHTING_3D_MODE/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [36, 201, 4]},
+        {key: 'model/LIGHTING_3D_MODE/HAS_TEXTURE_u_occlusionTexture/HAS_ATTRIBUTE_a_normal_4n/HAS_ATTRIBUTE_a_feature/UNPREMULT_TEXTURE_IN_SHADER/RENDER_SHADOWS/NORMAL_OFFSET/SHADOWS_SINGLE_CASCADE/OCCLUSION_TEXTURE_TRANSFORM', steps: [99, 67, 52]},
+        {key: 'symbol/LIGHTING_3D_MODE/Z_OFFSET/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [9, 214, 5]},
+    ]},
+    threeD: {idleWindow: 856, entries: [
+        {key: 'clippingMask', steps: [4, 4, 2]},
+        {key: 'background/LIGHTING_3D_MODE', steps: [9, 14, 2]},
+        {key: 'fillExtrusionDepth//a_fill-extrusion-base/a_fill-extrusion-color/a_fill-extrusion-emissive-strength/a_fill-extrusion-flood-light-wall-radius/a_fill-extrusion-height/u_fill-extrusion-line-width/u_fill-extrusion-pattern/HAS_CENTROID', steps: [7, 26, 2]},
+        {key: 'fillExtrusion//a_fill-extrusion-base/a_fill-extrusion-color/a_fill-extrusion-emissive-strength/a_fill-extrusion-flood-light-wall-radius/a_fill-extrusion-height/u_fill-extrusion-line-width/u_fill-extrusion-pattern/LIGHTING_3D_MODE/FAUX_AO/HAS_CENTROID/RENDER_SHADOWS/NORMAL_OFFSET/SHADOWS_SINGLE_CASCADE', steps: [53, 79, 55]},
+        {key: 'fillExtrusionGroundEffect//a_fill-extrusion-flood-light-ground-radius/SDF_SUBPASS/HAS_CENTROID', steps: [17, 30, 4]},
+        {key: 'fillExtrusionGroundEffect//a_fill-extrusion-flood-light-ground-radius/HAS_CENTROID', steps: [9, 27, 3]},
+        {key: 'groundShadow/RENDER_SHADOWS', steps: [34, 14, 3]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-color/u_fill-opacity/u_fill-outline-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/LIGHTING_3D_MODE', steps: [14, 13, 3]},
+        {key: 'fill//a_fill-color/a_fill-outline-color/u_fill-bridge-guard-rail-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/z_fill-opacity/LIGHTING_3D_MODE', steps: [14, 22, 3]},
+        {key: 'fill//a_fill-color/a_fill-outline-color/u_fill-bridge-guard-rail-color/u_fill-opacity/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset/LIGHTING_3D_MODE', steps: [14, 21, 3]},
+        {key: 'line/LIGHTING_3D_MODE/MAX_UBO_SIZE_VEC4', steps: [98, 205, 173]},
+        {key: 'circle//u_circle-blur/u_circle-color/u_circle-opacity/u_circle-radius/u_circle-stroke-color/u_circle-stroke-opacity/u_circle-stroke-width/LIGHTING_3D_MODE/PITCH_WITH_MAP/SCALE_WITH_MAP/DEPTH_D24', steps: [27, 20, 4]},
+        {key: 'line/LIGHTING_3D_MODE/TERRAIN/MAX_UBO_SIZE_VEC4/ELEVATED', steps: [13, 278, 246]},
+        {key: 'groundShadow/RENDER_SHADOWS/NORMAL_OFFSET', steps: [8, 5, 4]},
+        {key: 'modelDepth', steps: [4, 9, 2]},
+        {key: 'model/LIGHTING_3D_MODE/HAS_TEXTURE_u_occlusionTexture/HAS_ATTRIBUTE_a_uv_2f/HAS_ATTRIBUTE_a_normal_4n/HAS_ATTRIBUTE_a_feature/UNPREMULT_TEXTURE_IN_SHADER/RENDER_SHADOWS/NORMAL_OFFSET/SHADOWS_SINGLE_CASCADE/OCCLUSION_TEXTURE_TRANSFORM', steps: [104, 72, 52]},
+        {key: 'modelDepth/MODEL_POSITION_ON_GPU', steps: [4, 19, 3]},
+        {key: 'model/LIGHTING_3D_MODE/HAS_ATTRIBUTE_a_color_4f/HAS_ATTRIBUTE_a_feature/RENDER_SHADOWS/SHADOWS_SINGLE_CASCADE', steps: [140, 64, 50]},
+        {key: 'modelDepth/MODEL_POSITION_ON_GPU/INSTANCED_ARRAYS', steps: [4, 19, 3]},
+        {key: 'model/LIGHTING_3D_MODE/MODEL_POSITION_ON_GPU/HAS_ATTRIBUTE_a_color_3f/HAS_ATTRIBUTE_a_normal_4n/UNPREMULT_TEXTURE_IN_SHADER/RENDER_SHADOWS/NORMAL_OFFSET', steps: [112, 58, 49]},
+        {key: 'model/LIGHTING_3D_MODE/MODEL_POSITION_ON_GPU/INSTANCED_ARRAYS/HAS_ATTRIBUTE_a_color_3f/HAS_ATTRIBUTE_a_normal_4n/UNPREMULT_TEXTURE_IN_SHADER/RENDER_SHADOWS/NORMAL_OFFSET', steps: [18, 60, 51]},
+        {key: 'symbol/LIGHTING_3D_MODE/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [36, 205, 4]},
+        {key: 'symbol/LIGHTING_3D_MODE/Z_OFFSET/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [9, 221, 5]},
+    ]},
+};
+
+const CLASSIC: Record<string, PrecompileList> = {
+    globe: {idleWindow: 667, entries: [
+        {key: 'clippingMask', steps: [4, 4, 2]},
+        {key: 'globeAtmosphere/FOG/PROJECTION_GLOBE_VIEW/FOG', steps: [64, 14, 3]},
+        {key: 'globeAtmosphere/FOG/PROJECTION_GLOBE_VIEW/FOG/ALPHA_PASS', steps: [60, 6, 3]},
+        {key: 'background', steps: [8, 9, 2]},
+        {key: 'globeRaster/FOG/PROJECTION_GLOBE_VIEW', steps: [47, 54, 3]},
+        {key: 'globeRaster/FOG/GLOBE_POLES/PROJECTION_GLOBE_VIEW', steps: [8, 21, 4]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-color/u_fill-opacity/u_fill-outline-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset', steps: [10, 13, 2]},
+        {key: 'fillOutline//u_fill-bridge-guard-rail-color/u_fill-color/u_fill-opacity/u_fill-outline-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset', steps: [12, 14, 3]},
+        {key: 'line/RENDER_TO_TEXTURE/MAX_UBO_SIZE_VEC4', steps: [92, 155, 125]},
+        {key: 'symbol/PROJECTION_GLOBE_VIEW/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [36, 279, 6]},
+    ]},
+    flat: {idleWindow: 352, entries: [
+        {key: 'clippingMask', steps: [4, 4, 1]},
+        {key: 'background', steps: [8, 9, 2]},
+        {key: 'fill//u_fill-bridge-guard-rail-color/u_fill-color/u_fill-opacity/u_fill-outline-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset', steps: [9, 12, 2]},
+        {key: 'fillOutline//u_fill-bridge-guard-rail-color/u_fill-color/u_fill-opacity/u_fill-outline-color/u_fill-pattern/u_fill-tunnel-structure-color/u_fill-z-offset', steps: [12, 14, 3]},
+        {key: 'line/MAX_UBO_SIZE_VEC4', steps: [94, 204, 161]},
+        {key: 'symbol/LEGACY_PLACEMENT_FADE/MAX_UBO_SIZE_VEC4', steps: [31, 193, 5]},
+    ]},
+};
+
+export const PRECOMPILE_LISTS: Record<string, PrecompileStyleLists> = {
+    'mapbox://styles/mapbox/standard': {defaultZoom: 1.5, zoomGroups: [{name: 'flat', min: 6, max: 6}, {name: 'flat', min: 13.7, max: 14.2}, {name: 'globe', min: 0, max: 6}, {name: 'terrain', min: 6, max: 13.7}, {name: 'landmarks', min: 15, max: 15}, {name: 'landmarks', min: 14.2, max: 15}, {name: 'threeD', min: 15, max: 100}], lists: STANDARD},
+    'mapbox://styles/mapbox/streets-v12': {defaultZoom: 2, zoomGroups: [{name: 'globe', min: 0, max: 6}, {name: 'flat', min: 6, max: 100}], lists: CLASSIC},
+    'mapbox://styles/mapbox/light-v11': {defaultZoom: 11, zoomGroups: [{name: 'globe', min: 0, max: 6}, {name: 'flat', min: 6, max: 100}], lists: CLASSIC},
+    'mapbox://styles/mapbox/dark-v11': {defaultZoom: 11, zoomGroups: [{name: 'globe', min: 0, max: 6}, {name: 'flat', min: 6, max: 100}], lists: CLASSIC},
+    'mapbox://styles/mapbox/streets-v11': {defaultZoom: 3, zoomGroups: [{name: 'flat', min: 0, max: 100}], lists: CLASSIC},
+};

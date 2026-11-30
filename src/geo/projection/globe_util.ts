@@ -51,23 +51,23 @@ const GLOBE_LOW_ZOOM_TILE_AABBS = [
 ];
 
 export function globePointCoordinate(tr: Transform, x: number, y: number, clampToHorizon: boolean = true): MercatorCoordinate | null | undefined {
-    const point0 = vec3.scale([] as unknown as vec3, tr._camera.position, tr.worldSize);
+    const point0 = vec3.scale([], tr._camera.position, tr.worldSize);
     const point1: vec4 = [x, y, 1, 1];
 
     vec4.transformMat4(point1, point1, tr.pixelMatrixInverse);
     vec4.scale(point1, point1, 1 / point1[3]);
 
-    const p0p1 = vec3.sub([] as unknown as vec3, point1 as unknown as vec3, point0);
-    const dir = vec3.normalize([] as unknown as vec3, p0p1);
+    const p0p1 = vec3.sub([], point1, point0);
+    const dir = vec3.normalize([], p0p1);
 
     // Find closest point on the sphere to the ray. This is a bit more involving operation
     // if the ray is not intersecting with the sphere, in which case we "clamp" the ray
     // to the surface of the sphere, i.e. find a tangent vector that originates from the camera position
     const m = tr.globeMatrix;
     const globeCenter: vec3 = [m[12], m[13], m[14]];
-    const p0toCenter = vec3.sub([] as any, globeCenter, point0);
+    const p0toCenter = vec3.sub([], globeCenter, point0);
     const p0toCenterDist = vec3.length(p0toCenter);
-    const centerDir = vec3.normalize([] as any, p0toCenter);
+    const centerDir = vec3.normalize([], p0toCenter);
     const radius = tr.worldSize / (2.0 * Math.PI);
     const cosAngle = vec3.dot(centerDir, dir);
 
@@ -80,23 +80,23 @@ export function globePointCoordinate(tr: Transform, x: number, y: number, clampT
         // Find the tangent vector by interpolating between camera-to-globe and camera-to-click vectors.
         // First we'll find a point P1 on the clicked ray that forms a right-angled triangle with the camera position
         // and the center of the globe. Angle of the tanget vector is then used as the interpolation factor
-        const clampedP1 = [] as unknown as vec3;
-        const origoToP1 = [] as unknown as vec3;
+        const clampedP1: vec3 = [];
+        const origoToP1: vec3 = [];
 
         vec3.scale(clampedP1, dir, p0toCenterDist / cosAngle);
         vec3.normalize(origoToP1, vec3.sub(origoToP1, clampedP1, p0toCenter));
         vec3.normalize(dir, vec3.add(dir, p0toCenter, vec3.scale(dir, origoToP1, Math.tan(origoTangentAngle) * p0toCenterDist)));
     }
 
-    const pointOnGlobe = [] as unknown as vec3;
+    const pointOnGlobe: vec3 = [];
     const ray = new Ray(point0, dir);
 
     ray.closestPointOnSphere(globeCenter, radius, pointOnGlobe);
 
     // Transform coordinate axes to find lat & lng of the position
-    const xa = vec3.normalize([] as unknown as vec3, getColumn(m, 0) as unknown as vec3);
-    const ya = vec3.normalize([] as unknown as vec3, getColumn(m, 1) as unknown as vec3);
-    const za = vec3.normalize([] as unknown as vec3, getColumn(m, 2) as unknown as vec3);
+    const xa = vec3.normalize([], getColumn(m, 0));
+    const ya = vec3.normalize([], getColumn(m, 1));
+    const za = vec3.normalize([], getColumn(m, 2));
 
     const xp = vec3.dot(xa, pointOnGlobe);
     const yp = vec3.dot(ya, pointOnGlobe);
@@ -116,11 +116,11 @@ export function globePointCoordinate(tr: Transform, x: number, y: number, clampT
 
 export class Arc {
     constructor(p0: vec3, p1: vec3, center: vec3) {
-        this.a = vec3.sub([] as unknown as vec3, p0, center);
-        this.b = vec3.sub([] as unknown as vec3, p1, center);
+        this.a = vec3.sub([], p0, center);
+        this.b = vec3.sub([], p1, center);
         this.center = center;
-        const an = vec3.normalize([] as unknown as vec3, this.a);
-        const bn = vec3.normalize([] as unknown as vec3, this.b);
+        const an = vec3.normalize([], this.a);
+        const bn = vec3.normalize([], this.b);
         this.angle = Math.acos(vec3.dot(an, bn));
     }
 
@@ -149,19 +149,19 @@ export function localExtremum(arc: Arc, dim: number): number | null | undefined 
     if (arc.a[dim] === 0) {
         t = (1.0 / arc.angle) * 0.5 * Math.PI;
     } else {
-        t = 1.0 / arc.angle * Math.atan(arc.b[dim] / arc.a[dim] / Math.sin(arc.angle) - 1.0 / Math.tan(arc.angle));
+        t = 1.0 / arc.angle * Math.atan(arc.b[dim]! / arc.a[dim]! / Math.sin(arc.angle) - 1.0 / Math.tan(arc.angle));
     }
 
     if (t < 0 || t > 1) {
         return null;
     }
 
-    return slerp(arc.a[dim], arc.b[dim], arc.angle, clamp(t, 0.0, 1.0)) + arc.center[dim];
+    return slerp(arc.a[dim]!, arc.b[dim]!, arc.angle, clamp(t, 0.0, 1.0)) + arc.center[dim]!;
 }
 
 export function globeTileBounds(id: CanonicalTileID): Aabb {
     if (id.z <= 1) {
-        return GLOBE_LOW_ZOOM_TILE_AABBS[id.z + id.y * 2 + id.x];
+        return GLOBE_LOW_ZOOM_TILE_AABBS[id.z + id.y * 2 + id.x]!;
     }
 
     // After zoom 1 surface function is monotonic for all tile patches
@@ -197,16 +197,16 @@ export function transitionTileAABBinECEF(id: CanonicalTileID, tr: Transform): Aa
     const sw: vec3 = [w, s, 0];
     const se: vec3 = [e, s, 0];
     // Transform Mercator globeCorners to ECEF
-    const worldToECEFMatrix = mat4.invert([] as unknown as mat4, tr.globeMatrix);
+    const worldToECEFMatrix = mat4.invert([], tr.globeMatrix)!;
     vec3.transformMat4(nw, nw, worldToECEFMatrix);
     vec3.transformMat4(ne, ne, worldToECEFMatrix);
     vec3.transformMat4(sw, sw, worldToECEFMatrix);
     vec3.transformMat4(se, se, worldToECEFMatrix);
     // Interpolate Mercator corners and globe corners
-    corners[0] = interpolateVec3(corners[0], sw, phase);
-    corners[1] = interpolateVec3(corners[1], se, phase);
-    corners[2] = interpolateVec3(corners[2], ne, phase);
-    corners[3] = interpolateVec3(corners[3], nw, phase);
+    corners[0] = interpolateVec3(corners[0]!, sw, phase);
+    corners[1] = interpolateVec3(corners[1]!, se, phase);
+    corners[2] = interpolateVec3(corners[2]!, ne, phase);
+    corners[3] = interpolateVec3(corners[3]!, nw, phase);
 
     return Aabb.fromPoints(corners);
 }
@@ -320,8 +320,8 @@ export function aabbForTileOnGlobe(
         vec3.scaleAndAdd(arcCenter, arcCenter, yAxis, shift);
     }
 
-    const arcStart = corners[closestArcIdx];
-    const arcEnd = corners[(closestArcIdx + 1) % 4];
+    const arcStart = corners[closestArcIdx]!;
+    const arcEnd = corners[(closestArcIdx + 1) % 4]!;
 
     const closestArc = new Arc(arcStart, arcEnd, arcCenter);
     const arcExtremum: vec3 = [
@@ -334,10 +334,10 @@ export function aabbForTileOnGlobe(
         const mercatorCorners = mercatorTileCornersInCameraSpace(tileId, numTiles, tr._pixelsPerMercatorPixel, camX, camY);
         // Interpolate the four corners towards their world space location in mercator projection during transition.
         for (let i = 0; i < corners.length; i++) {
-            interpolateVec3(corners[i], mercatorCorners[i], phase);
+            interpolateVec3(corners[i]!, mercatorCorners[i]!, phase);
         }
         // Calculate the midpoint of the closest edge midpoint in Mercator
-        const mercatorMidpoint = vec3.add([] as any, mercatorCorners[closestArcIdx], mercatorCorners[(closestArcIdx + 1) % 4]);
+        const mercatorMidpoint = vec3.add([], mercatorCorners[closestArcIdx]!, mercatorCorners[(closestArcIdx + 1) % 4]!);
         vec3.scale(mercatorMidpoint, mercatorMidpoint, .5);
         // Interpolate globe extremum toward Mercator midpoint
         interpolateVec3(arcExtremum, mercatorMidpoint, phase);
@@ -444,7 +444,7 @@ export function tileCoordToECEF(x: number, y: number, id: CanonicalTileID, radiu
 }
 
 export function globeECEFOrigin(tileMatrix: mat4, id: UnwrappedTileID): [number, number, number] {
-    const origin: vec3 = [0, 0, 0];
+    const origin: [number, number, number] = [0, 0, 0];
     const bounds = globeTileBounds(id.canonical);
     const normalizationMatrix = globeNormalizeECEF(bounds);
     vec3.transformMat4(origin, origin, normalizationMatrix);
@@ -463,18 +463,18 @@ export function globeECEFNormalizationScale(
 
 // avoid redundant allocations by sharing the same typed array for normalization/denormalization matrices;
 // we never use multiple instances of these at the same time, but this might change, so let's be careful here!
-const tempMatrix = new Float64Array(16) as unknown as mat4;
+const tempMatrix = new Float64Array(16);
 
 export function globeNormalizeECEF(bounds: Aabb): mat4 {
     const scale = globeECEFNormalizationScale(bounds);
     const m = mat4.fromScaling(tempMatrix, [scale, scale, scale]);
-    return mat4.translate(m, m, vec3.negate([] as any, bounds.min));
+    return mat4.translate(m, m, vec3.negate([], bounds.min));
 }
 
 export function globeDenormalizeECEF(bounds: Aabb): mat4 {
-    const m = mat4.fromTranslation(tempMatrix, bounds.min);
     const scale = 1.0 / globeECEFNormalizationScale(bounds);
-    return mat4.scale(m, m, [scale, scale, scale]);
+    mat4.fromTranslation(tempMatrix, bounds.min);
+    return mat4.scale(tempMatrix, tempMatrix, [scale, scale, scale]);
 }
 
 export function globeECEFUnitsToPixelScale(worldSize: number): number {
@@ -494,7 +494,7 @@ function calculateGlobePosMatrix(x: number, y: number, worldSize: number, lng: n
     // transform the globe from reference coordinate space to world space
     const scale = globeECEFUnitsToPixelScale(worldSize);
     const offset: vec3 = [x, y, -worldSize / (2.0 * Math.PI)];
-    const m = mat4.identity(new Float64Array(16) as unknown as mat4);
+    const m = mat4.identity(new Float64Array(16));
     mat4.translate(m, m, offset);
     mat4.scale(m, m, [scale, scale, scale]);
     mat4.rotateX(m, m, degToRad(-lat));
@@ -525,7 +525,7 @@ export function calculateGlobeMercatorMatrix(tr: Transform): mat4 {
     const zScale = tr.pixelsPerMeter;
     const ws = zScale / mercatorZfromAltitude(1, tr.center.lat);
 
-    const posMatrix = mat4.identity(new Float64Array(16) as unknown as mat4);
+    const posMatrix = mat4.identity(new Float64Array(16));
     mat4.translate(posMatrix, posMatrix, [tr.point.x, tr.point.y, 0.0]);
     mat4.scale(posMatrix, posMatrix, [ws, ws, zScale]);
 
@@ -542,7 +542,7 @@ export function globeMatrixForTile(id: CanonicalTileID, globeMatrix: mat4): mat4
 }
 
 export function globePoleMatrixForTile(z: number, x: number, tr: Transform): mat4 {
-    const poleMatrix = mat4.identity(new Float64Array(16) as unknown as mat4);
+    const poleMatrix = mat4.identity(new Float64Array(16));
 
     // Rotate the pole triangle fan to the correct location
     const numTiles = 1 << z;
@@ -575,7 +575,7 @@ export function getGridMatrix(
     const tileWidth = e - w;
     const tileHeight = n - s;
     const tileToLng = tileWidth / GLOBE_VERTEX_GRID_SIZE;
-    const tileToLat = -tileHeight / GLOBE_LATITUDINAL_GRID_LOD_TABLE[latitudinalLod];
+    const tileToLat = -tileHeight / GLOBE_LATITUDINAL_GRID_LOD_TABLE[latitudinalLod]!;
 
     const matrix: mat3 = [0, tileToLng, 0, tileToLat, 0, 0, n, w, 0];
 
@@ -599,7 +599,7 @@ export function getGridMatrix(
     matrix[5] = id.x;
     matrix[8] = id.y;
 
-    return matrix as unknown as mat4;
+    return matrix;
 }
 
 export function getLatitudinalLod(lat: number): number {
@@ -613,33 +613,33 @@ export function getLatitudinalLod(lat: number): number {
 
 export function globeCenterToScreenPoint(tr: Transform): Point {
     const pos: vec3 = [0, 0, 0];
-    const matrix = mat4.identity(new Float64Array(16) as unknown as mat4);
+    const matrix = mat4.identity(new Float64Array(16));
     mat4.multiply(matrix, tr.pixelMatrix, tr.globeMatrix);
     vec3.transformMat4(pos, pos, matrix);
     return new Point(pos[0], pos[1]);
 }
 
-function cameraPositionInECEF(tr: Transform): vec3 {
+export function cameraPositionInECEF(tr: Transform): vec3 {
     // Here "center" is the center of the globe. We refer to transform._center
     // (the surface of the map on the center of the screen) as "pivot" to avoid confusion.
     const centerToPivot = latLngToECEF(tr._center.lat, tr._center.lng);
 
     // Set axis to East-West line tangent to sphere at pivot
     const south = vec3.fromValues(0, 1, 0);
-    let axis = vec3.cross([] as any, south, centerToPivot);
+    let axis = vec3.cross([], south, centerToPivot);
 
     // Rotate axis around pivot by bearing
-    const rotation = mat4.fromRotation([] as any, -tr.angle, centerToPivot);
+    const rotation = mat4.fromRotation([], -tr.angle, centerToPivot);
     axis = vec3.transformMat4(axis, axis, rotation);
 
     // Rotate camera around axis by pitch
     mat4.fromRotation(rotation, -tr._pitch, axis);
 
-    const pivotToCamera = vec3.normalize([] as any, centerToPivot);
+    const pivotToCamera = vec3.normalize([], centerToPivot);
     vec3.scale(pivotToCamera, pivotToCamera, globeMetersToEcef(tr.cameraToCenterDistance / tr.pixelsPerMeter));
     vec3.transformMat4(pivotToCamera, pivotToCamera, rotation);
 
-    return vec3.add([] as unknown as vec3, centerToPivot, pivotToCamera);
+    return vec3.add([], centerToPivot, pivotToCamera);
 }
 
 // Return the angle of the normal vector at a point on the globe relative to the camera.
@@ -647,7 +647,7 @@ function cameraPositionInECEF(tr: Transform): vec3 {
 export function globeTiltAtLngLat(tr: Transform, lngLat: LngLat): number {
     const centerToPoint = latLngToECEF(lngLat.lat, lngLat.lng);
     const centerToCamera = cameraPositionInECEF(tr);
-    const pointToCamera = vec3.subtract([] as unknown as vec3, centerToCamera, centerToPoint);
+    const pointToCamera = vec3.subtract([], centerToCamera, centerToPoint);
     return vec3.angle(pointToCamera, centerToPoint);
 }
 
@@ -659,12 +659,12 @@ export function isLngLatBehindGlobe(tr: Transform, lngLat: LngLat): boolean {
 /**
  * Check if poles are visible inside the current viewport
  *
- * @param {Transform} transform The current map transform.
+ * @param {Transform} tr The current map transform.
  * @returns {[boolean, boolean]} A tuple of booleans [northInViewport, southInViewport]
  */
 export function polesInViewport(tr: Transform): [boolean, boolean] {
     // Create matrix from ECEF to screen coordinates
-    const ecefToScreenMatrix = mat4.identity(new Float64Array(16) as unknown as mat4);
+    const ecefToScreenMatrix = mat4.identity(new Float64Array(16));
     mat4.multiply(ecefToScreenMatrix, tr.pixelMatrix, tr.globeMatrix);
 
     const north: vec3 = [0, GLOBE_MIN, 0];
@@ -707,16 +707,16 @@ type GridWithLods = {
 };
 
 export class GlobeSharedBuffers {
-    _poleNorthVertexBuffer: VertexBuffer;
-    _poleSouthVertexBuffer: VertexBuffer;
-    _texturedPoleNorthVertexBuffer: VertexBuffer;
-    _texturedPoleSouthVertexBuffer: VertexBuffer;
-    _poleIndexBuffer: IndexBuffer;
-    _poleSegments: Array<SegmentVector>;
+    _poleNorthVertexBuffer!: VertexBuffer;
+    _poleSouthVertexBuffer!: VertexBuffer;
+    _texturedPoleNorthVertexBuffer!: VertexBuffer;
+    _texturedPoleSouthVertexBuffer!: VertexBuffer;
+    _poleIndexBuffer!: IndexBuffer;
+    _poleSegments!: Array<SegmentVector>;
 
-    _gridBuffer: VertexBuffer;
-    _gridIndexBuffer: IndexBuffer;
-    _gridSegments: Array<GridLodSegments>;
+    _gridBuffer!: VertexBuffer;
+    _gridIndexBuffer!: IndexBuffer;
+    _gridSegments!: Array<GridLodSegments>;
 
     constructor(context: Context) {
         this._createGrid(context);
@@ -762,12 +762,12 @@ export class GlobeSharedBuffers {
         const segments: Array<GridLodSegments> = [];
 
         const xVertices = longitudinalCellsCount + 1 + 2 * (EMBED_SKIRTS ? 1 : 0);
-        const yVerticesHighLodNoStrip = latitudinalLods[0] + 1;
-        const yVerticesHighLodWithStrip = latitudinalLods[0] + 1 + (EMBED_SKIRTS ? 1 + latitudinalLods.length : 0);
+        const yVerticesHighLodNoStrip = latitudinalLods[0]! + 1;
+        const yVerticesHighLodWithStrip = latitudinalLods[0]! + 1 + (EMBED_SKIRTS ? 1 + latitudinalLods.length : 0);
 
         // Index adjustment, used to make strip (x, y) vertex input attribute data
         // to match same data on ordinary grid edges
-        const prepareVertex = (x: number, y: number, isSkirt: boolean) => {
+        const prepareVertex = (x: number, y: number, isSkirt: boolean): [number, number] => {
             if (!EMBED_SKIRTS) return [x, y];
 
             let adjustedX = (() => {
@@ -790,7 +790,6 @@ export class GlobeSharedBuffers {
         // Add first horizontal strip if present
         if (EMBED_SKIRTS) {
             for (let x = 0; x < xVertices; ++x) {
-                // @ts-expect-error - TS2556 - A spread argument must either have a tuple type or be passed to a rest parameter.
                 vertices.emplaceBack(...prepareVertex(x, 0, true));
             }
         }
@@ -800,7 +799,6 @@ export class GlobeSharedBuffers {
             for (let x = 0; x < xVertices; ++x) {
                 const isSideBorder = (x === 0 || x === xVertices - 1);
 
-                // @ts-expect-error - TS2556 - A spread argument must either have a tuple type or be passed to a rest parameter.
                 vertices.emplaceBack(...prepareVertex(x, y, isSideBorder && EMBED_SKIRTS));
             }
         }
@@ -810,8 +808,7 @@ export class GlobeSharedBuffers {
             for (let lodIdx = 0; lodIdx < latitudinalLods.length; ++lodIdx) {
                 const lastYRowForLod = latitudinalLods[lodIdx];
                 for (let x = 0; x < xVertices; ++x) {
-                    // @ts-expect-error - TS2556 - A spread argument must either have a tuple type or be passed to a rest parameter.
-                    vertices.emplaceBack(...prepareVertex(x, lastYRowForLod, true));
+                    vertices.emplaceBack(...prepareVertex(x, lastYRowForLod!, true));
                 }
             }
         }
@@ -820,7 +817,7 @@ export class GlobeSharedBuffers {
         for (let lodIdx = 0; lodIdx < latitudinalLods.length; ++lodIdx) {
             const indexOffset = indices.length;
 
-            const yVerticesLod = latitudinalLods[lodIdx] + 1 + 2 * (EMBED_SKIRTS ? 1 : 0);
+            const yVerticesLod = latitudinalLods[lodIdx]! + 1 + 2 * (EMBED_SKIRTS ? 1 : 0);
 
             const skirtsOnlyIndices = new TriangleIndexArray();
 
@@ -850,7 +847,7 @@ export class GlobeSharedBuffers {
             const withoutSkirts = SegmentVector.simpleSegment(0, indexOffset, vertices.length, indices.length - indexOffset);
 
             for (let i = 0; i < skirtsOnlyIndices.uint16.length; i += 3) {
-                indices.emplaceBack(skirtsOnlyIndices.uint16[i], skirtsOnlyIndices.uint16[i + 1], skirtsOnlyIndices.uint16[i + 2]);
+                indices.emplaceBack(skirtsOnlyIndices.uint16[i]!, skirtsOnlyIndices.uint16[i + 1]!, skirtsOnlyIndices.uint16[i + 2]!);
             }
 
             // Segments grid + skirts only
@@ -884,7 +881,7 @@ export class GlobeSharedBuffers {
         const poleVertices = GLOBE_VERTEX_GRID_SIZE + 2;
         this._poleSegments = [];
 
-        for (let zoom = 0, offset = 0; zoom < GLOBE_ZOOM_THRESHOLD_MIN; zoom++) {
+        for (let zoom = 0, offset = 0; zoom < GLOBE_ZOOM_THRESHOLD_MAX; zoom++) {
             const tiles = 1 << zoom;
             const endAngle = 360.0 / tiles;
 
@@ -919,7 +916,7 @@ export class GlobeSharedBuffers {
     }
 
     getGridBuffers(latitudinalLod: number, withSkirts: boolean): [VertexBuffer, IndexBuffer, SegmentVector] {
-        return [this._gridBuffer, this._gridIndexBuffer, withSkirts ? this._gridSegments[latitudinalLod].withSkirts : this._gridSegments[latitudinalLod].withoutSkirts];
+        return [this._gridBuffer, this._gridIndexBuffer, withSkirts ? this._gridSegments[latitudinalLod]!.withSkirts : this._gridSegments[latitudinalLod]!.withoutSkirts];
     }
 
     getPoleBuffers(z: number, textured: boolean): [VertexBuffer, VertexBuffer, IndexBuffer, SegmentVector] {
@@ -927,7 +924,7 @@ export class GlobeSharedBuffers {
             textured ? this._texturedPoleNorthVertexBuffer : this._poleNorthVertexBuffer,
             textured ? this._texturedPoleSouthVertexBuffer : this._poleSouthVertexBuffer,
             this._poleIndexBuffer,
-            this._poleSegments[z]
+            this._poleSegments[z]!
         ];
     }
 }

@@ -1,22 +1,43 @@
-'use strict';
 
 import fs from 'fs';
-import ejs from 'ejs';
+import {compile} from 'yeahjs';
 import spec from '../src/style-spec/reference/latest';
 import Color from '../src/style-spec/util/color';
 
-const customTypeBindings = {
+import type {StylePropertySpecification} from '../src/style-spec/style-spec';
+
+// A style spec property, annotated by this script with `name` and `type_`; appearance properties also get `src` and `srcSection`.
+type SpecProperty = StylePropertySpecification & {
+    name: string;
+    type_: string;
+    src?: string;
+    srcSection?: string;
+};
+
+// Helpers exposed as globals for the .ejs templates.
+declare global {
+    var camelize: (str: string) => string;
+    var camelizeWithLeadingLowercase: (str: string) => string;
+    var flowType: (property: SpecProperty) => string;
+    var propertyType: (type: string, property: SpecProperty) => string;
+    var runtimeType: (property: SpecProperty) => string;
+    var defaultValue: (property: SpecProperty) => string;
+    var overrides: (property: SpecProperty) => string;
+    var propertyValue: (type: string, property: SpecProperty, valueType?: string) => string;
+}
+
+const customTypeBindings: Record<string, string> = {
     "directional.direction": "DirectionProperty",
 };
 
-global.camelize = function (str) {
-    return str.replace(/(?:^|-)(.)/g, (_, x) => {
+global.camelize = function (str: string) {
+    return str.replace(/(?:^|-)(.)/g, (_, x: string) => {
         return x.toUpperCase();
     });
 };
 
-global.camelizeWithLeadingLowercase = function (str) {
-    return str.replace(/-(.)/g, (_, x) => {
+global.camelizeWithLeadingLowercase = function (str: string) {
+    return str.replace(/-(.)/g, (_, x: string) => {
         return x.toUpperCase();
     });
 };
@@ -39,11 +60,11 @@ global.flowType = function (property) {
         return `ResolvedImage${property.name.endsWith('pattern') ? ' | null | undefined' : ''}`;
     case 'array':
         if (property.length) {
-            return `[${new Array(property.length).fill(global.flowType({type: property.value})).join(', ')}]`;
+            return `[${new Array(property.length).fill(global.flowType({type: property.value} as SpecProperty)).join(', ')}]`;
         } else {
-            return `Array<${global.flowType({type: property.value, values: property.values})}${property.name === 'line-dasharray' ? ' | null | undefined' : ''}>`;
+            return `Array<${global.flowType({type: property.value, values: property.values} as SpecProperty)}${property.name === 'line-dasharray' ? ' | null | undefined' : ''}>`;
         }
-    default: throw new Error(`unknown type for ${property.name}`);
+    default: throw new Error(`unknown type for ${(property as SpecProperty).name}`);
     }
 };
 
@@ -77,13 +98,11 @@ global.runtimeType = function (property) {
         return `ColorType`;
     case 'formatted':
         return `FormattedType`;
-    case 'Image':
-        return `ImageType`;
     case 'array':
         if (property.length) {
-            return `array(${global.runtimeType({type: property.value})}, ${property.length})`;
+            return `array(${global.runtimeType({type: property.value} as SpecProperty)}, ${property.length})`;
         } else {
-            return `array(${global.runtimeType({type: property.value})})`;
+            return `array(${global.runtimeType({type: property.value} as SpecProperty)})`;
         }
     default: throw new Error(`unknown type for ${property.name}`);
     }
@@ -97,19 +116,22 @@ global.defaultValue = function (property) {
     case 'array':
     case 'enum':
         return JSON.stringify(property.default);
-    case 'color':
-        if (typeof property.default !== 'string') {
-            return JSON.stringify(property.default);
+    case 'color': {
+        // The spec type says `string`, but `default` can also be an expression or missing.
+        const value: unknown = property.default;
+        if (typeof value !== 'string') {
+            return JSON.stringify(value);
         } else {
-            const {r, g, b, a} = Color.parse(property.default) as Color;
+            const {r, g, b, a} = Color.parse(value);
             return `new Color(${r}, ${g}, ${b}, ${a})`;
         }
+    }
     default: throw new Error(`unknown type for ${property.name}`);
     }
 };
 
 global.overrides = function (property) {
-    return `{ runtimeType: ${global.runtimeType(property)}, getOverride: (o) => o.${global.camelizeWithLeadingLowercase(property.name)}, hasOverride: (o) => !!o.${global.camelizeWithLeadingLowercase(property.name)} }`;
+    return `{ runtimeType: ${global.runtimeType(property)}, getOverride: (o: unknown) => (o as Record<string, unknown>).${global.camelizeWithLeadingLowercase(property.name)}, hasOverride: (o: unknown) => !!(o as Record<string, unknown>).${global.camelizeWithLeadingLowercase(property.name)} }`;
 };
 
 global.propertyValue = function (type, property, valueType) {
@@ -127,7 +149,7 @@ global.propertyValue = function (type, property, valueType) {
     }
     switch (property['property-type']) {
     case 'data-driven':
-        if (property.overridable) {
+        if ('overridable' in property && property.overridable) {
             return `new DataDrivenProperty(${spec}, ${global.overrides(property)})`;
         } else {
             return `new DataDrivenProperty(${spec})`;
@@ -142,25 +164,57 @@ global.propertyValue = function (type, property, valueType) {
     }
 };
 
-const layerPropertiesJs = ejs.compile(fs.readFileSync('src/style/style_layer/layer_properties.js.ejs', 'utf8'), {strict: true});
-const layerPropertiesJs3Dstyle = ejs.compile(fs.readFileSync('src/style/style_layer/layer_properties.js.ejs', 'utf8'), {strict: true});
+const layerPropertiesJs = compile(fs.readFileSync('src/style/style_layer/layer_properties.js.ejs', 'utf8'));
+const layerPropertiesJs3Dstyle = compile(fs.readFileSync('src/style/style_layer/layer_properties.js.ejs', 'utf8'));
 
+const appearanceLayoutProperties: SpecProperty[] = [];
+const appearancePaintProperties: SpecProperty[] = [];
+// eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
 const layers = Object.keys(spec.layer.type.values).map((type) => {
-    const layoutSpec = spec[`layout_${type}`] ?? {};
-    const paintSpec = spec[`paint_${type}`] ?? {};
-    const layoutProperties = Object.keys(layoutSpec).reduce<Array<any>>((memo, name) => {
+    const layoutSpec = (spec[`layout_${type}`] ?? {}) as Record<string, SpecProperty>;
+    const paintSpec = (spec[`paint_${type}`] ?? {}) as Record<string, SpecProperty>;
+    const layoutProperties = Object.keys(layoutSpec).reduce((memo, name) => {
         layoutSpec[name].name = name;
         layoutSpec[name].type_ = type;
         memo.push(layoutSpec[name]);
-        return memo;
-    }, []);
 
-    let paintProperties = Object.keys(paintSpec).reduce<Array<any>>((memo, name) => {
+        if (name === 'icon-image') {
+            memo.push({
+                'type': 'string',
+                'type_': type,
+                'default': 'default',
+                'property-type': 'data-constant',
+                'name': 'icon-image-use-theme'
+            });
+        }
+
+        if (layoutSpec[name].appearance) {
+            appearanceLayoutProperties.push({
+                src: `layout_${type}`,
+                srcSection: 'layout',
+                ...layoutSpec[name]
+            });
+        }
+
+        return memo;
+    }, [] as SpecProperty[]);
+
+    const paintProperties = Object.keys(paintSpec).reduce((memo, name) => {
         paintSpec[name].name = name;
         paintSpec[name].type_ = type;
         memo.push(paintSpec[name]);
+
+        if (paintSpec[name].appearance) {
+
+            appearancePaintProperties.push({
+                src: `paint_${type}`,
+                srcSection: 'paint',
+                ...paintSpec[name]
+            });
+        }
+
         return memo;
-    }, []);
+    }, [] as SpecProperty[]);
 
     for (const prop of paintProperties) {
         if (prop.type === 'color') {
@@ -177,12 +231,30 @@ const layers = Object.keys(spec.layer.type.values).map((type) => {
     return {type, layoutProperties, paintProperties};
 });
 
+// Add -use-theme counterparts for color paint appearance properties
+
+for (const prop of [...appearancePaintProperties]) {
+    if (prop.type === 'color') {
+        appearancePaintProperties.push({
+            'type': 'string',
+            'type_': prop.type_,
+            'default': 'default',
+            'property-type': 'data-driven',
+            'name': `${prop.name}-use-theme`
+        });
+    }
+}
+
+// Appearances
+const appearancePropertiesJs = compile(fs.readFileSync('src/style/appearance_properties.js.ejs', 'utf8'));
+fs.writeFileSync(`src/style/appearance_properties.ts`, appearancePropertiesJs({layoutProperties: appearanceLayoutProperties, paintProperties: appearancePaintProperties}));
+
 for (const layer of layers) {
     let srcDir = '../..';
     let styleDir = '..';
     let outputDir = `src/style/style_layer`;
     let properties = layerPropertiesJs;
-    if (layer.type === 'model') {
+    if (layer.type === 'model' || layer.type === 'building') {
         srcDir = '../../../src';
         styleDir = '../../../src/style';
         outputDir = `3d-style/style/style_layer`;
@@ -191,13 +263,15 @@ for (const layer of layers) {
     fs.writeFileSync(`${outputDir}/${layer.type.replace('-', '_')}_style_layer_properties.ts`, properties({layer, srcDir, styleDir}));
 }
 
-const lightPropertiesJs = ejs.compile(fs.readFileSync('3d-style/style/light_properties.js.ejs', 'utf8'), {strict: true});
+const lightPropertiesJs = compile(fs.readFileSync('3d-style/style/light_properties.js.ejs', 'utf8'));
 
+// eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
 const lights = Object.keys(spec['light-3d'].type.values).map((type) => {
-    const properties = Object.keys(spec[`properties_light_${type}`]).reduce<Array<any>>((memo, name) => {
-        spec[`properties_light_${type}`][name].name = name;
-        spec[`properties_light_${type}`][name].type_ = `light_${type}`;
-        memo.push(spec[`properties_light_${type}`][name]);
+    const lightSpec = spec[`properties_light_${type}`] as Record<string, SpecProperty>;
+    const properties = Object.keys(lightSpec).reduce((memo, name) => {
+        lightSpec[name].name = name;
+        lightSpec[name].type_ = `light_${type}`;
+        memo.push(lightSpec[name]);
 
         if (name === 'color') {
             memo.push({
@@ -210,7 +284,7 @@ const lights = Object.keys(spec['light-3d'].type.values).map((type) => {
         }
 
         return memo;
-    }, []);
+    }, [] as SpecProperty[]);
 
     return {type, properties};
 });
@@ -220,21 +294,23 @@ for (const light of lights) {
 }
 
 // Snow
-const snowPropertiesJs = ejs.compile(fs.readFileSync('3d-style/style/snow_properties.js.ejs', 'utf8'), {strict: true});
-const snowProperties = Object.keys(spec[`snow`]).reduce<Array<any>>((memo, name) => {
-    spec[`snow`][name].name = name;
-    spec[`snow`][name].type_ = `snow`;
-    memo.push(spec[`snow`][name]);
+const snowPropertiesJs = compile(fs.readFileSync('3d-style/style/snow_properties.js.ejs', 'utf8'));
+const snowSpec = spec[`snow`] as Record<string, SpecProperty>;
+const snowProperties = Object.keys(snowSpec).reduce((memo, name) => {
+    snowSpec[name].name = name;
+    snowSpec[name].type_ = `snow`;
+    memo.push(snowSpec[name]);
     return memo;
-}, []);
+}, [] as SpecProperty[]);
 fs.writeFileSync(`3d-style/style/snow_properties.ts`, snowPropertiesJs(snowProperties));
 
 // Rain
-const rainPropertiesJs = ejs.compile(fs.readFileSync('3d-style/style/rain_properties.js.ejs', 'utf8'), {strict: true});
-const rainProperties = Object.keys(spec[`rain`]).reduce<Array<any>>((memo, name) => {
-    spec[`rain`][name].name = name;
-    spec[`rain`][name].type_ = `rain`;
-    memo.push(spec[`rain`][name]);
+const rainPropertiesJs = compile(fs.readFileSync('3d-style/style/rain_properties.js.ejs', 'utf8'));
+const rainSpec = spec[`rain`] as Record<string, SpecProperty>;
+const rainProperties = Object.keys(rainSpec).reduce((memo, name) => {
+    rainSpec[name].name = name;
+    rainSpec[name].type_ = `rain`;
+    memo.push(rainSpec[name]);
     return memo;
-}, []);
+}, [] as SpecProperty[]);
 fs.writeFileSync(`3d-style/style/rain_properties.ts`, rainPropertiesJs(rainProperties));

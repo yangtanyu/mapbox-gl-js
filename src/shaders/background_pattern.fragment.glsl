@@ -25,6 +25,8 @@ void main() {
 
     glFragColor = out_color * u_opacity;
 
+    storeEmissiveColor(glFragColor,u_emissive_strength);
+
 #ifdef OVERDRAW_INSPECTOR
     glFragColor = vec4(1.0);
 #endif

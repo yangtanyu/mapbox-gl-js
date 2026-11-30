@@ -1,5 +1,5 @@
-import Color from '../style-spec/util/color';
-import assert from 'assert';
+import Color, {type NonPremultipliedRenderColor} from '../style-spec/util/color';
+import assert from '../style-spec/util/assert';
 
 import type Context from './context';
 import type {
@@ -27,10 +27,10 @@ export interface Value<T> {
 }
 
 class BaseValue<T> implements Value<T> {
-    gl: WebGL2RenderingContext;
-    current: T;
-    default: T;
-    dirty: boolean;
+    declare gl: WebGL2RenderingContext;
+    declare current: T;
+    declare default: T;
+    declare dirty: boolean;
 
     constructor(context: Context) {
         this.gl = context.gl;
@@ -43,7 +43,7 @@ class BaseValue<T> implements Value<T> {
         return this.current;
     }
 
-    set(value: T) { // eslint-disable-line
+    set(value: T) {
         // overridden in child classes;
     }
 
@@ -56,12 +56,12 @@ class BaseValue<T> implements Value<T> {
     }
 }
 
-export class ClearColor extends BaseValue<Color> {
-    override getDefault(): Color {
-        return Color.transparent;
+export class ClearColor extends BaseValue<NonPremultipliedRenderColor> {
+    override getDefault(): NonPremultipliedRenderColor {
+        return Color.transparent.toNonPremultipliedRenderColor(null);
     }
 
-    override set(v: Color) {
+    override set(v: NonPremultipliedRenderColor) {
         const c = this.current;
         if (v.r === c.r && v.g === c.g && v.b === c.b && v.a === c.a && !this.dirty) return;
         this.gl.clearColor(v.r, v.g, v.b, v.a);
@@ -268,12 +268,12 @@ export class BlendFunc extends BaseValue<BlendFuncType> {
     }
 }
 
-export class BlendColor extends BaseValue<Color> {
-    override getDefault(): Color {
-        return Color.transparent;
+export class BlendColor extends BaseValue<NonPremultipliedRenderColor> {
+    override getDefault(): NonPremultipliedRenderColor {
+        return Color.transparent.toNonPremultipliedRenderColor(null);
     }
 
-    override set(v: Color) {
+    override set(v: NonPremultipliedRenderColor) {
         const c = this.current;
         if (v.r === c.r && v.g === c.g && v.b === c.b && v.a === c.a && !this.dirty) return;
         this.gl.blendColor(v.r, v.g, v.b, v.a);
@@ -346,7 +346,7 @@ export class Program extends BaseValue<WebGLProgram | null | undefined> {
 
     override set(v?: WebGLProgram | null) {
         if (v === this.current && !this.dirty) return;
-        this.gl.useProgram(v);
+        this.gl.useProgram(v ?? null);
         this.current = v;
         this.dirty = false;
     }
@@ -381,6 +381,13 @@ export class Viewport extends BaseValue<ViewportType> {
 }
 
 export class BindFramebuffer extends BaseValue<WebGLFramebuffer | null | undefined> {
+    context: Context;
+
+    constructor(context: Context) {
+        super(context);
+        this.context = context;
+    }
+
     override getDefault(): WebGLFramebuffer | null {
         return null;
     }
@@ -388,7 +395,9 @@ export class BindFramebuffer extends BaseValue<WebGLFramebuffer | null | undefin
     override set(v?: WebGLFramebuffer | null) {
         if (v === this.current && !this.dirty) return;
         const gl = this.gl;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, v);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, v ?? null);
+        const stats = this.context.performanceStatistics;
+        if (stats) stats.fboSwitchCount++;
         this.current = v;
         this.dirty = false;
     }
@@ -402,7 +411,7 @@ export class BindRenderbuffer extends BaseValue<WebGLRenderbuffer | null | undef
     override set(v?: WebGLRenderbuffer | null) {
         if (v === this.current && !this.dirty) return;
         const gl = this.gl;
-        gl.bindRenderbuffer(gl.RENDERBUFFER, v);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, (v ?? null));
         this.current = v;
         this.dirty = false;
     }
@@ -416,7 +425,7 @@ export class BindTexture extends BaseValue<WebGLTexture | null | undefined> {
     override set(v?: WebGLTexture | null) {
         if (v === this.current && !this.dirty) return;
         const gl = this.gl;
-        gl.bindTexture(gl.TEXTURE_2D, v);
+        gl.bindTexture(gl.TEXTURE_2D, v ?? null);
         this.current = v;
         this.dirty = false;
     }
@@ -430,7 +439,7 @@ export class BindVertexBuffer extends BaseValue<WebGLBuffer | null | undefined> 
     override set(v?: WebGLBuffer | null) {
         if (v === this.current && !this.dirty) return;
         const gl = this.gl;
-        gl.bindBuffer(gl.ARRAY_BUFFER, v);
+        gl.bindBuffer(gl.ARRAY_BUFFER, v ?? null);
         this.current = v;
         this.dirty = false;
     }
@@ -444,18 +453,18 @@ export class BindElementBuffer extends BaseValue<WebGLBuffer | null | undefined>
     override set(v?: WebGLBuffer | null) {
         // Always rebind
         const gl = this.gl;
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, v);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, v ?? null);
         this.current = v;
         this.dirty = false;
     }
 }
 
-export class BindVertexArrayOES extends BaseValue<any> {
-    override getDefault(): any {
+export class BindVertexArrayOES extends BaseValue<WebGLVertexArrayObject | null> {
+    override getDefault(): WebGLVertexArrayObject | null {
         return null;
     }
 
-    override set(v: any) {
+    override set(v: WebGLVertexArrayObject | null) {
         if (!this.gl || (v === this.current && !this.dirty)) return;
         this.gl.bindVertexArray(v);
         this.current = v;
@@ -485,7 +494,7 @@ export class PixelStoreUnpackPremultiplyAlpha extends BaseValue<boolean> {
     override set(v: boolean): void {
         if (v === this.current && !this.dirty) return;
         const gl = this.gl;
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, (v as any));
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, v);
         this.current = v;
         this.dirty = false;
     }
@@ -499,7 +508,7 @@ export class PixelStoreUnpackFlipY extends BaseValue<boolean> {
     override set(v: boolean): void {
         if (v === this.current && !this.dirty) return;
         const gl = this.gl;
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, (v as any));
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, v);
         this.current = v;
         this.dirty = false;
     }
@@ -520,6 +529,13 @@ class FramebufferAttachment<T> extends BaseValue<T | null | undefined> {
 }
 
 export class ColorAttachment extends FramebufferAttachment<WebGLTexture> {
+    attachmentPoint: number;
+
+    constructor(context: Context, parent: WebGLFramebuffer, attachmentIndex: number = 0) {
+        super(context, parent);
+        this.attachmentPoint = context.gl.COLOR_ATTACHMENT0 + attachmentIndex;
+    }
+
     setDirty() {
         this.dirty = true;
     }
@@ -530,7 +546,7 @@ export class ColorAttachment extends FramebufferAttachment<WebGLTexture> {
         // note: it's possible to attach a renderbuffer to the color
         // attachment point, but thus far MBGL only uses textures for color
         const gl = this.gl;
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, v, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, this.attachmentPoint, gl.TEXTURE_2D, v ?? null, 0);
         this.current = v;
         this.dirty = false;
     }
@@ -542,7 +558,7 @@ export class DepthRenderbufferAttachment extends FramebufferAttachment<WebGLRend
         if (v === this.current && !this.dirty) return;
         this.context.bindFramebuffer.set(this.parent);
         const gl = this.gl;
-        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, this.attachment(), gl.RENDERBUFFER, v);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, this.attachment(), gl.RENDERBUFFER, (v ?? null));
         this.current = v;
         this.dirty = false;
     }
@@ -554,7 +570,7 @@ export class DepthTextureAttachment extends FramebufferAttachment<WebGLTexture> 
         if (v === this.current && !this.dirty) return;
         this.context.bindFramebuffer.set(this.parent);
         const gl = this.gl;
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, this.attachment(), gl.TEXTURE_2D, v, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, this.attachment(), gl.TEXTURE_2D, v ?? null, 0);
         this.current = v;
         this.dirty = false;
     }

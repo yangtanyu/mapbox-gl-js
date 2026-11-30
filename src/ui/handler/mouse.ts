@@ -2,32 +2,40 @@ import * as DOM from '../../util/dom';
 
 import type Point from '@mapbox/point-geometry';
 import type {Handler, HandlerResult} from '../handler';
+import type {PitchRotateKey} from '../handler_manager';
 
 const LEFT_BUTTON = 0;
 const RIGHT_BUTTON = 2;
 
 // the values for each button in MouseEvent.buttons
-const BUTTONS_FLAGS = {
+const BUTTONS_FLAGS: Record<number, number> = {
     [LEFT_BUTTON]: 1,
     [RIGHT_BUTTON]: 2
 };
 
+// Map from [KeyboardEvent.key](https://developer.mozilla.org/docs/Web/API/KeyboardEvent/key) values
+// to [MouseEvent](https://developer.mozilla.org/en-US/docs/Web/API/MouseEvent) instance properties
+const MODIFIER_KEYS = {
+    'Control': 'ctrlKey',
+    'Alt': 'altKey',
+    'Shift': 'shiftKey',
+    'Meta': 'metaKey'
+} as const;
+
 function buttonStillPressed(e: MouseEvent, button: number) {
     const flag = BUTTONS_FLAGS[button];
-    return e.buttons === undefined || (e.buttons & flag) !== flag;
+    return e.buttons === undefined || (e.buttons & flag!) !== flag;
 }
 
 class MouseHandler implements Handler {
-    _enabled: boolean;
-    _active: boolean;
+    _enabled!: boolean;
+    _active!: boolean;
     _lastPoint: Point | null | undefined;
     _eventButton: number | null | undefined;
-    _moved: boolean;
+    _moved!: boolean;
     _clickTolerance: number;
 
-    constructor(options: {
-        clickTolerance: number;
-    }) {
+    constructor(options: {clickTolerance: number}) {
         this.reset();
         this._clickTolerance = options.clickTolerance || 1;
     }
@@ -43,11 +51,11 @@ class MouseHandler implements Handler {
         this._eventButton = undefined;
     }
 
-    _correctButton(e: MouseEvent, button: number): boolean {  //eslint-disable-line
+    _correctButton(e: MouseEvent, button: number): boolean {
         return false; // implemented by child
     }
 
-    _move(lastPoint: Point, point: Point): HandlerResult | null | undefined {  //eslint-disable-line
+    _move(lastPoint: Point, point: Point): HandlerResult | null | undefined {
         return {}; // implemented by child
     }
 
@@ -130,8 +138,19 @@ export class MousePanHandler extends MouseHandler {
 }
 
 export class MouseRotateHandler extends MouseHandler {
+    _pitchRotateKey?: 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey';
+
+    constructor(options: {clickTolerance: number; pitchRotateKey?: PitchRotateKey}) {
+        super(options);
+        this._pitchRotateKey = options.pitchRotateKey ?
+            MODIFIER_KEYS[options.pitchRotateKey] :
+            undefined;
+    }
+
     override _correctButton(e: MouseEvent, button: number): boolean {
-        return (button === LEFT_BUTTON && e.ctrlKey) || (button === RIGHT_BUTTON);
+        return this._pitchRotateKey ?
+            (button === LEFT_BUTTON && e[this._pitchRotateKey]) :
+            (button === LEFT_BUTTON && e.ctrlKey) || (button === RIGHT_BUTTON);
     }
 
     override _move(lastPoint: Point, point: Point): HandlerResult | null | undefined {
@@ -144,6 +163,9 @@ export class MouseRotateHandler extends MouseHandler {
     }
 
     contextmenu(e: MouseEvent) {
+        // if pitch rotation is overridden, don't prevent context menu
+        if (this._pitchRotateKey) return;
+
         // prevent browser context menu when necessary; we don't allow it with rotation
         // because we can't discern rotation gesture start from contextmenu on Mac
         e.preventDefault();
@@ -151,8 +173,19 @@ export class MouseRotateHandler extends MouseHandler {
 }
 
 export class MousePitchHandler extends MouseHandler {
+    _pitchRotateKey?: 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey';
+
+    constructor(options: {clickTolerance: number; pitchRotateKey?: PitchRotateKey}) {
+        super(options);
+        this._pitchRotateKey = options.pitchRotateKey ?
+            MODIFIER_KEYS[options.pitchRotateKey] :
+            undefined;
+    }
+
     override _correctButton(e: MouseEvent, button: number): boolean {
-        return (button === LEFT_BUTTON && e.ctrlKey) || (button === RIGHT_BUTTON);
+        return this._pitchRotateKey ?
+            (button === LEFT_BUTTON && e[this._pitchRotateKey]) :
+            (button === LEFT_BUTTON && e.ctrlKey) || (button === RIGHT_BUTTON);
     }
 
     override _move(lastPoint: Point, point: Point): HandlerResult | null | undefined {
@@ -165,6 +198,9 @@ export class MousePitchHandler extends MouseHandler {
     }
 
     contextmenu(e: MouseEvent) {
+        // if pitch rotation is overridden, don't prevent context menu
+        if (this._pitchRotateKey) return;
+
         // prevent browser context menu when necessary; we don't allow it with rotation
         // because we can't discern rotation gesture start from contextmenu on Mac
         e.preventDefault();

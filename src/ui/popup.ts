@@ -1,4 +1,4 @@
-import {extend, bindAll} from '../util/util';
+import {bindAll} from '../util/util';
 import {Event, Evented} from '../util/evented';
 import * as DOM from '../util/dom';
 import LngLat from '../geo/lng_lat';
@@ -7,19 +7,22 @@ import smartWrap from '../util/smart_wrap';
 import {anchorTranslate} from './anchor';
 import {isLngLatBehindGlobe} from '../geo/projection/globe_util';
 
-import type {MapMouseEvent, MapEventOf} from '../ui/events';
+import type {MapEventOf} from '../ui/events';
 import type {Map} from './map';
 import type {Anchor} from './anchor';
 import type {LngLatLike} from '../geo/lng_lat';
 import type {PointLike} from '../types/point-like';
 import type Marker from './marker';
 
+const WHITESPACE_RE = /\s+/;
+
 const defaultOptions = {
     closeButton: true,
     closeOnClick: true,
     focusAfterOpen: true,
     className: '',
-    maxWidth: "240px"
+    maxWidth: '240px',
+    altitude: 0
 };
 
 export type Offset = number | PointLike | Partial<Record<Anchor, PointLike>>;
@@ -39,7 +42,7 @@ export type PopupOptions = {
 type PopupEvents = {
     'open': void;
     'close': void;
-}
+};
 
 const focusQuerySelector = [
     "a[href]",
@@ -77,7 +80,7 @@ const focusQuerySelector = [
  *
  * Negative offsets indicate left and up.
  * @param {string} [options.className] Space-separated CSS class names to add to popup container.
- * @param {number} [options.altitude=0] The altitude above ground level,how many meters.
+ * @param {number} [options.altitude=0] Elevation in meters above the map surface. If terrain is enabled, the popup will be elevated relative to the terrain.
  * @param {string} [options.maxWidth='240px'] -
  * A string that sets the CSS property of the popup's maximum width (for example, `'300px'`).
  * To ensure the popup resizes to fit its content, set this property to `'none'`.
@@ -113,21 +116,22 @@ export default class Popup extends Evented<PopupEvents> {
     _container: HTMLElement | undefined;
     _closeButton: HTMLElement | null | undefined;
     _tip: HTMLElement | null | undefined;
-    _lngLat: LngLat;
-    _trackPointer: boolean;
+    _lngLat!: LngLat;
+    _trackPointer!: boolean;
     _pos: Point | null | undefined;
-    _anchor: Anchor;
+    _anchor!: Anchor;
     _classList: Set<string>;
     _marker: Marker | null | undefined;
     _altitude: number;
 
     constructor(options?: PopupOptions) {
         super();
-        this.options = extend(Object.create(defaultOptions), options);
-        this._altitude = (options && options.altitude) || 0;
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+        this.options = Object.assign(Object.create(defaultOptions), options);
+        this._altitude = this.options.altitude!;
         bindAll(['_update', '_onClose', 'remove', '_onMouseEvent'], this);
         this._classList = new Set(options && options.className ?
-            options.className.trim().split(/\s+/) : []);
+            options.className.trim().split(WHITESPACE_RE) : []);
     }
 
     /**
@@ -304,6 +308,31 @@ export default class Popup extends Evented<PopupEvents> {
     }
 
     /**
+     * Gets the altitude of the popup.
+     *
+     * @returns {number} The altitude of the popup.
+     * @example
+     * const altitude = popup.getAltitude();
+     */
+    getAltitude(): number {
+        return this._altitude;
+    }
+
+    /**
+     * Sets the altitude of the popup.
+     *
+     * @param {number} altitude - The altitude of the popup.
+     * @returns {Popup} Returns itself to allow for method chaining.
+     * @example
+     * popup.setAltitude(10);
+     */
+    setAltitude(altitude: number): this {
+        this._altitude = altitude;
+        this._update();
+        return this;
+    }
+
+    /**
      * Tracks the popup anchor to the cursor position on screens with a pointer device (it will be hidden on touchscreens). Replaces the `setLngLat` behavior.
      * For most use cases, set `closeOnClick` and `closeButton` to `false`.
      *
@@ -388,7 +417,7 @@ export default class Popup extends Evented<PopupEvents> {
     setHTML(html: string): this {
         const frag = document.createDocumentFragment();
         const temp = document.createElement('body');
-        let child;
+        let child: ChildNode | null;
         temp.innerHTML = html;
         while (true) {
             child = temp.firstChild;
@@ -550,7 +579,7 @@ export default class Popup extends Evented<PopupEvents> {
         return finalState;
     }
 
-    _onMouseEvent(event: MapMouseEvent) {
+    _onMouseEvent(event: {type: string, point?: Point}) {
         this._update(event.point);
     }
 
@@ -621,11 +650,11 @@ export default class Popup extends Evented<PopupEvents> {
         }
 
         if (map.transform.renderWorldCopies && !this._trackPointer) {
-            this._lngLat = smartWrap(this._lngLat, this._pos, map.transform, (this._altitude || 0));
+            this._lngLat = smartWrap(this._lngLat, this._pos, map.transform);
         }
 
         if (!this._trackPointer || cursor) {
-            const pos = this._pos = this._trackPointer && cursor instanceof Point ? cursor : map.project(this._lngLat, (this._altitude || 0));
+            const pos = this._pos = this._trackPointer && cursor instanceof Point ? cursor : map.project(this._lngLat, this._altitude);
 
             const offsetBottom = normalizeOffset(this.options.offset);
             const anchor = this._anchor = this._getAnchor(offsetBottom.y);
@@ -650,9 +679,8 @@ export default class Popup extends Evented<PopupEvents> {
     _focusFirstElement() {
         if (!this.options.focusAfterOpen || !this._container) return;
 
-        const firstFocusable = this._container.querySelector(focusQuerySelector);
+        const firstFocusable = this._container.querySelector<HTMLElement>(focusQuerySelector);
 
-        // @ts-expect-error - TS2339 - Property 'focus' does not exist on type 'Element'.
         if (firstFocusable) firstFocusable.focus();
     }
 

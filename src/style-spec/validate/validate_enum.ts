@@ -1,22 +1,29 @@
 import ValidationError from '../error/validation_error';
 import {unbundle} from '../util/unbundle_jsonlint';
 
-import type {ValidationOptions} from './validate';
+import type {EnumPropertySpecification} from '../style-spec';
 
-export default function validateEnum(options: ValidationOptions): Array<ValidationError> {
+type EnumValidatorOptions = {
+    key: string;
+    value: unknown;
+    valueSpec: EnumPropertySpecification | {values: unknown[] | {[_: string]: unknown}};
+};
+
+export default function validateEnum(options: EnumValidatorOptions): ValidationError[] {
     const key = options.key;
     const value = options.value;
     const valueSpec = options.valueSpec;
-    const errors = [];
 
+    const errors: ValidationError[] = [];
     if (Array.isArray(valueSpec.values)) { // <=v7
-        if (valueSpec.values.indexOf(unbundle(value)) === -1) {
+        if (!valueSpec.values.includes(unbundle(value))) {
             errors.push(new ValidationError(key, value, `expected one of [${valueSpec.values.join(', ')}], ${JSON.stringify(value)} found`));
         }
     } else { // >=v8
-        if (Object.keys(valueSpec.values).indexOf(unbundle(value) as string) === -1) {
-            errors.push(new ValidationError(key, value, `expected one of [${Object.keys(valueSpec.values).join(', ')}], ${JSON.stringify(value)} found`));
+        if (!Object.keys(valueSpec.values!).includes(unbundle(value) as string)) {
+            errors.push(new ValidationError(key, value, `expected one of [${Object.keys(valueSpec.values!).join(', ')}], ${JSON.stringify(value)} found`));
         }
     }
+
     return errors;
 }

@@ -10,12 +10,12 @@ export type TouchPitchHandlerOptions = {
 };
 
 class TwoTouchHandler implements Handler {
-    _enabled: boolean;
-    _active: boolean;
+    _enabled!: boolean;
+    _active!: boolean;
     _firstTwoTouches?: [number, number];
     _vector?: Point;
     _startVector?: Point;
-    _aroundCenter: boolean;
+    _aroundCenter!: boolean;
 
     constructor() {
         this.reset();
@@ -33,12 +33,12 @@ class TwoTouchHandler implements Handler {
         if (this._firstTwoTouches || mapTouches.length < 2) return;
 
         this._firstTwoTouches = [
-            mapTouches[0].identifier,
-            mapTouches[1].identifier
+            mapTouches[0]!.identifier,
+            mapTouches[1]!.identifier
         ];
 
         // implemented by child classes
-        this._start([points[0], points[1]]);
+        this._start([points[0]!, points[1]!]);
     }
 
     touchmove(e: TouchEvent, points: Array<Point>, mapTouches: Array<Touch>): HandlerResult | null | undefined {
@@ -96,7 +96,7 @@ class TwoTouchHandler implements Handler {
 
 function getTouchById(mapTouches: Array<Touch>, points: Array<Point>, identifier: number) {
     for (let i = 0; i < mapTouches.length; i++) {
-        if (mapTouches[i].identifier === identifier) return points[i];
+        if (mapTouches[i]!.identifier === identifier) return points[i];
     }
 }
 
@@ -105,13 +105,13 @@ function getTouchById(mapTouches: Array<Touch>, points: Array<Point>, identifier
 const ZOOM_THRESHOLD = 0.1;
 
 function getZoomDelta(distance: number, lastDistance: number) {
-    return Math.log(distance / lastDistance) / Math.LN2;
+    return Math.log2(distance / lastDistance);
 }
 
 export class TouchZoomHandler extends TwoTouchHandler {
 
-    _distance: number;
-    _startDistance: number;
+    _distance!: number;
+    _startDistance!: number;
 
     override reset() {
         super.reset();
@@ -144,7 +144,7 @@ function getBearingDelta(a: Point, b: Point) {
 }
 
 export class TouchRotateHandler extends TwoTouchHandler {
-    _minDiameter: number;
+    _minDiameter!: number;
 
     override reset() {
         super.reset();
@@ -206,7 +206,7 @@ const ALLOWED_SINGLE_TOUCH_TIME = 100;
  * The `TouchPitchHandler` allows the user to pitch the map by dragging up and down with two fingers.
  *
  * @see [Example: Set pitch and bearing](https://docs.mapbox.com/mapbox-gl-js/example/set-perspective/)
-*/
+ */
 export class TouchPitchHandler extends TwoTouchHandler {
 
     _valid: boolean | undefined;
@@ -269,9 +269,7 @@ export class TouchPitchHandler extends TwoTouchHandler {
         // One finger has moved and the other has not.
         // If enough time has passed, decide it is not a pitch.
         if (!movedA || !movedB) {
-            if (this._firstMove == null) {
-                this._firstMove = timeStamp;
-            }
+            this._firstMove ??= timeStamp;
 
             if (timeStamp - this._firstMove < ALLOWED_SINGLE_TOUCH_TIME) {
                 // still waiting for a movement from the second finger

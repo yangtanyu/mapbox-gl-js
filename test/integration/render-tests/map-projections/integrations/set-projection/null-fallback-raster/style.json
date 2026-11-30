@@ -4,7 +4,6 @@
       "test": {
         "width": 512,
         "height": 512,
-        "allowed": 0.0003,
         "operations": [
           ["setStyle", {
             "version": 8,
@@ -79,6 +78,13 @@
           ["wait"],
           ["setProjection", null],
           ["wait"]
+        ],
+        "tickets": ["https://github.com/mapbox/mapbox-gl-native-internal/issues/2534"],
+        "skip-test": [
+          {"platform-tag-contains": "native", "reason": "not-implemented: non-Mercator projections - mapbox/mapbox-gl-native-internal#2534"}
+        ],
+        "image-threshold": [
+          {"platform-tag-contains": "", "threshold": 0.0003}
         ]
       }
     },

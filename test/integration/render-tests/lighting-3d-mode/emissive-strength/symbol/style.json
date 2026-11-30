@@ -3,7 +3,9 @@
   "metadata": {
     "test": {
       "height": 256,
-      "allowed": 0.001
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.001}
+      ]
     }
   },
   "center": [
@@ -11,6 +13,7 @@
     52.499167
   ],
   "zoom": 14,
+  "camera": {"camera-projection": "orthographic"},
   "lights": [
     {
       "type": "ambient",

@@ -1,26 +1,39 @@
-import assert from 'assert';
-import murmur3 from 'murmurhash-js';
+import assert from '../style-spec/util/assert';
+import murmur3 from '../util/murmur3';
 import {Event, ErrorEvent, Evented} from '../util/evented';
 import StyleChanges from './style_changes';
 import createStyleLayer from './create_style_layer';
+import {LayerExpressionDependencies} from './layer_expression_dependencies';
 import loadSprite from './load_sprite';
 import ImageManager from '../render/image_manager';
-import GlyphManager, {LocalGlyphMode} from '../render/glyph_manager';
+import GlyphManager from '../render/glyph_manager';
+import {LocalGlyphMode, isDocumentFont} from '../render/local_glyph_rasterizer';
 import Light from './light';
 import Terrain, {DrapeRenderMode} from './terrain';
 import Fog from './fog';
 import Snow from './snow';
 import Rain from './rain';
-import {pick, clone, extend, deepEqual, filterObject, cartesianPositionToSpherical, warnOnce} from '../util/util';
-import {getJSON, getReferrer, makeRequest, ResourceType} from '../util/ajax';
+import {clone, deepEqual, filterObject, cartesianPositionToSpherical, warnOnce} from '../util/util';
+import {mercatorXfromLng, mercatorYfromLat} from '../geo/mercator_coordinate';
+import {getJSON, getReferrer, ResourceType} from '../util/ajax';
 import {isMapboxURL} from '../util/mapbox_url';
 import {stripQueryParameters} from '../util/url';
 import browser from '../util/browser';
+import {getBroadcastableConfig} from '../util/config';
 import Dispatcher from '../util/dispatcher';
 import Lights from '../../3d-style/style/lights';
 import {getProperties as getAmbientProps} from '../../3d-style/style/ambient_light_properties';
 import {getProperties as getDirectionalProps} from '../../3d-style/style/directional_light_properties';
-import {createExpression} from '../style-spec/expression/index';
+import {createExpression, createConfigExpression} from '../style-spec/expression/index';
+import {GlobalDependency} from '../style-spec/expression/is_constant';
+import {getConfigGlobalDependencies} from '../style-spec/expression/definitions/config';
+import {ZOOM_DEPENDENCY, LIGHT_DEPENDENCY} from './properties';
+import {HD, prepareHD as prepareHDMain} from '../../modules/hd_main';
+import {prepareStandard as prepareStandardMain} from '../../modules/standard_main';
+import {Lite, prepareLite as prepareLiteMain} from '../../modules/lite_main';
+import {HD_ROAD_COVERAGE_SOURCE_LAYER} from '../source/frc_coverage_snapshot';
+import {DebugModule, prepareDebug} from '../../modules/debug';
+import {prepareRasterArray as prepareRasterArrayMain} from '../../modules/raster_array_main';
 import {
     validateStyle,
     validateLayoutProperty,
@@ -37,42 +50,46 @@ import {QueryGeometry} from '../style/query_geometry';
 import {
     create as createSource,
     getType as getSourceType,
-    setType as setSourceType,
 } from '../source/source';
+import {isLazySourceType, ensureSourceType} from '../source/lazy_source_types';
+import LazySource, {createLazySource} from '../source/lazy_source';
 import {queryRenderedFeatures, queryRenderedSymbols, querySourceFeatures, shouldSkipFeatureVariant} from '../source/query_features';
 import SourceCache from '../source/source_cache';
+import {RenderSourceType} from '../source/render_source_type';
 import BuildingIndex from '../source/building_index';
 import styleSpec from '../style-spec/reference/latest';
 import {getGlobalWorkerPool as getWorkerPool} from '../util/worker_pool_factory';
 import deref from '../style-spec/deref';
 import emptyStyle from '../style-spec/empty';
-import diffStyles, {operations as diffOperations} from '../style-spec/diff';
-import {
-    registerForPluginStateChange,
-    evented as rtlTextPluginEvented,
-    triggerPluginCompletionEvent
-} from '../source/rtl_text_plugin';
 import PauseablePlacement from './pauseable_placement';
 import CrossTileSymbolIndex from '../symbol/cross_tile_symbol_index';
+import {GlobalPlacement} from '../placement/global_placement';
+import {subgroupOrderForLayerPosition} from '../placement/symbol_placement_parameters';
 import {validateCustomStyleLayer} from './style_layer/custom_style_layer';
-import {isFQID, makeFQID, getNameFromFQID, getScopeFromFQID} from '../util/fqid';
-import {shadowDirectionFromProperties} from '../../3d-style/render/shadow_renderer';
+import {isFQID, makeFQID, getNameFromFQID, getInnerScopeFromFQID, getOuterScopeFromFQID} from '../util/fqid';
+import {shadowDirectionFromProperties} from '../../3d-style/render/shadow_utils';
 import ModelManager from '../../3d-style/render/model_manager';
-import {DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM} from '../geo/transform';
+import {ProgramPrecompiler} from '../render/program_precompiler';
 import {RGBAImage} from '../util/image';
-import {evaluateColorThemeProperties} from '../util/lut';
+import {evaluateColorThemeData} from '../util/lut';
 import EvaluationParameters from './evaluation_parameters';
-import {expandSchemaWithIndoor} from './indoor_manager';
 import featureFilter from '../style-spec/feature_filter/index';
 import {TargetFeature} from '../util/vectortile_to_geojson';
 import {loadIconset} from './load_iconset';
+import {ImageId} from '../style-spec/expression/types/image_id';
+import {ImageProvider} from '../render/image_provider';
+import {StyleBOMUtils} from './style_bom_utils';
 
+import type IndoorManager from '../../3d-style/style/indoor_manager';
+import type {FontstackCompositing} from './glyph_loader';
+import type {PropertyValidatorOptions} from '../style-spec/validate/validate_property';
+import type Tile from '../source/tile';
+import type SymbolBucket from '../data/bucket/symbol_bucket';
 import type GeoJSONSource from '../source/geojson_source';
 import type {ReplacementSource} from "../../3d-style/source/replacement_source";
-import type Painter from '../render/painter';
-import type StyleLayer from './style_layer';
 import type SymbolStyleLayer from '../style/style_layer/symbol_style_layer';
-import type {ColorThemeSpecification,
+import type {
+    ColorThemeSpecification,
     LayerSpecification,
     LayoutSpecification,
     PaintSpecification,
@@ -93,10 +110,13 @@ import type {ColorThemeSpecification,
     SchemaSpecification,
     CameraSpecification,
     FeaturesetsSpecification,
+    IconsetSpecification,
+    ModelsSpecification,
+    AppearanceSpecification,
+    LayerBaseSpecification,
+    TerrainSpecificationUpdate
 } from '../style-spec/types';
-import type {Callback} from '../types/callback';
-import type {StyleGlyph} from './style_glyph';
-import type {StyleImage} from './style_image';
+import type {StyleImage, StyleImageMap} from './style_image';
 import type Transform from '../geo/transform';
 import type {Map as MapboxMap} from '../ui/map';
 import type {MapEvents} from '../ui/events';
@@ -105,19 +125,29 @@ import type {LightProps as Directional} from '../../3d-style/style/directional_l
 import type {LightProps as Ambient} from '../../3d-style/style/ambient_light_properties';
 import type {Placement} from '../symbol/placement';
 import type {Cancelable} from '../types/cancelable';
-import type {RequestParameters, ResponseCallback} from '../util/ajax';
 import type {CustomLayerInterface} from './style_layer/custom_style_layer';
 import type {Validator, ValidationErrors} from './validate_style';
-import type {OverscaledTileID} from '../source/tile_id';
 import type {FeatureState, StyleExpression} from '../style-spec/expression/index';
 import type {PointLike} from '../types/point-like';
-import type {ISource, Source, SourceClass} from '../source/source';
+import type {ISource, Source} from '../source/source';
 import type {TransitionParameters, ConfigOptions} from './properties';
+import type {ConfigOptionValue} from '../style-spec/types/config_options';
 import type {QrfQuery, QrfTarget, QueryResult} from '../source/query_features';
 import type {GeoJSONFeature, FeaturesetDescriptor, TargetDescriptor, default as Feature} from '../util/vectortile_to_geojson';
 import type {LUT} from '../util/lut';
 import type {SerializedExpression} from '../style-spec/expression/expression';
-import type {ImageIdWithOptions} from '../style-spec/expression/types/image_id_with_options';
+import type {MainInbox, WorkerInbox} from '../util/actor_messages';
+import type {StringifiedImageId} from '../style-spec/expression/types/image_id';
+import type {CustomSourceInterface} from '../source/custom_source';
+import type {CanvasSourceSpecification} from '../source/canvas_source';
+import type {StyleModelMap} from './style_mode';
+import type {TypedStyleLayer} from './style_layer/typed_style_layer';
+import type {LngLatLike} from '../geo/lng_lat';
+import type {RasterQueryParameters, RasterQueryResult} from '../source/raster_array_tile_source';
+import type {StyleBOM} from './style_bom_utils';
+import type {PlacementGroupOrders, SymbolPlacementParameters} from '../placement/symbol_placement_parameters';
+
+export type {StyleBOMEntry, StyleBOM} from './style_bom_utils';
 
 export type QueryRenderedFeaturesParams = {
     layers?: string[];
@@ -136,15 +166,17 @@ export type QueryRenderedFeaturesetParams = {
 // We're skipping validation errors with the `source.canvas` identifier in order
 // to continue to allow canvas sources to be added at runtime/updated in
 // smart setStyle (see https://github.com/mapbox/mapbox-gl-js/pull/6424):
-const emitValidationErrors = (evented: Evented, errors?: ValidationErrors | null) =>
-    _emitValidationErrors(evented, errors && errors.filter(error => error.identifier !== 'source.canvas'));
+const emitValidationErrors = (evented: {fire: (event: ErrorEvent) => unknown}, errors?: ValidationErrors | null) => _emitValidationErrors(evented, errors && errors.filter(error => error.identifier !== 'source.canvas'));
 
-const supportedDiffOperations = pick(diffOperations, [
+// Operations the diff algorithm may emit that we handle incrementally without a full restyle.
+// Maintained as a plain Set of string constants — see src/style-spec/diff.ts.
+const supportedDiffOperations: ReadonlySet<string> = new Set([
     'addLayer',
     'removeLayer',
     'setLights',
     'setPaintProperty',
     'setLayoutProperty',
+    'setLayerProperty',
     'setSlot',
     'setFilter',
     'addSource',
@@ -161,12 +193,14 @@ const supportedDiffOperations = pick(diffOperations, [
     'setCamera',
     'addImport',
     'removeImport',
-    'updateImport'
+    'updateImport',
+    'addIconset',
+    'removeIconset',
     // 'setGlyphs',
     // 'setSprite',
 ]);
 
-const ignoredDiffOperations = pick(diffOperations, [
+const ignoredDiffOperations: ReadonlySet<string> = new Set([
     'setCenter',
     'setZoom',
     'setBearing',
@@ -176,13 +210,13 @@ const ignoredDiffOperations = pick(diffOperations, [
 /**
  * Layer types that has no features and are not queryable with QRF API.
  */
-const featurelessLayerTypes = new Set(['background', 'sky', 'slot', 'custom']);
+const featurelessLayerTypes = new Set(['background', 'sky', 'slot', 'custom', 'placement-group']);
 
 const empty = emptyStyle();
 
 type AnyLayerSource = {
     source?: LayerSpecification['source'] | SourceSpecification
-}
+};
 
 /**
  * Helper type that represents user provided layer in addLayer method.
@@ -194,18 +228,19 @@ export type FeatureSelector = {
     id: string | number;
     source: string;
     sourceLayer?: string;
-}
+};
 
 export type SourceSelector = {
     id?: string | number;
     source: string;
     sourceLayer?: string;
-}
+};
 
 export type StyleOptions = {
     validate?: boolean;
     localFontFamily?: string | null | undefined;
     localIdeographFontFamily?: string;
+    fontstackCompositing?: FontstackCompositing;
     dispatcher?: Dispatcher;
     imageManager?: ImageManager;
     glyphManager?: GlyphManager;
@@ -221,7 +256,7 @@ export type StyleOptions = {
     initialConfig?: {
         [key: string]: ConfigSpecification;
     };
-    configDependentLayers?: Set<string>;
+    layerExpressionDependencies?: Map<string, LayerExpressionDependencies>;
 };
 
 export type StyleSetterOptions = {
@@ -250,6 +285,10 @@ type FeaturesetSelector = {
     uniqueFeatureID: boolean;
 };
 
+export type LayerProperty = LayerBaseSpecification & PaintSpecification & LayoutSpecification;
+
+export type PlacementAlgorithmName = 'default' | 'global';
+
 const MAX_IMPORT_DEPTH = 5;
 const defaultTransition = {duration: 300, delay: 0};
 
@@ -258,26 +297,27 @@ const defaultTransition = {duration: 300, delay: 0};
  */
 class Style extends Evented<MapEvents> {
     map: MapboxMap;
-    stylesheet: StyleSpecification;
+    stylesheet!: StyleSpecification;
     dispatcher: Dispatcher;
     imageManager: ImageManager;
     glyphManager: GlyphManager;
     modelManager: ModelManager;
+    indoorManager: IndoorManager | null;
     ambientLight: Lights<Ambient> | null | undefined;
     directionalLight: Lights<Directional> | null | undefined;
-    light: Light;
+    light!: Light;
     terrain: Terrain | null | undefined;
     disableElevatedTerrain: boolean | null | undefined;
     fog: Fog | null | undefined;
     snow: Snow | null | undefined;
     rain: Rain | null | undefined;
-    camera: CameraSpecification;
+    camera!: CameraSpecification;
     _styleColorTheme: StyleColorTheme;
     _styleColorThemeForScope: {
         [_: string]: StyleColorTheme;
     };
     transition: TransitionSpecification;
-    projection: ProjectionSpecification;
+    projection!: ProjectionSpecification;
 
     // Serializable identifier of style, which we use for telemetry
     globalId: string | null;
@@ -291,22 +331,35 @@ class Style extends Evented<MapEvents> {
     resolvedImports: Set<string>;
 
     options: ConfigOptions;
+    // Cached result of `hasCameraDependentConfig`, reset whenever config options change
+    _hasCameraDependentConfig: boolean | undefined;
 
     // Merged layers and sources
     _mergedOrder: Array<string>;
-    _mergedLayers: Record<string, StyleLayer>;
-    _mergedSlots: Array<string>;
+    _mergedOrderVersion: number;
+    _mergedLayers: Record<string, TypedStyleLayer>;
+    _mergedIndoor: Record<string, Set<string>>;
+    // Whether indoor is actually turned on by config (an indoor-source layer is visible),
+    // not merely declared in the stylesheet. Cached so per-tile `isIndoorEnabled()` is cheap.
+    _indoorEnabled: boolean;
+    _mergedSlots!: Array<string>;
     _mergedSourceCaches: Record<string, SourceCache>;
     _mergedOtherSourceCaches: Record<string, SourceCache>;
     _mergedSymbolSourceCaches: Record<string, SourceCache>;
+    _mergedFillExtrusionSourceCaches: Record<string, SourceCache>;
+    _mergedHdRoadCoverageSourceCaches: Record<string, SourceCache>;
+    _hdCoverage: InstanceType<NonNullable<typeof HD.HdCoverageState>> | null;
+    _hdElevation: InstanceType<NonNullable<typeof HD.HdElevationState>> | null;
+    // Cached cross-source-elevation gate; refreshed on source change and each frame.
+    _crossSourceElevationActive: boolean;
     _clipLayerPresent: boolean;
 
-    _featuresetSelectors: Record<string, Array<FeaturesetSelector>>;
+    _featuresetSelectors!: Record<string, Array<FeaturesetSelector>>;
 
     _request: Cancelable | null | undefined;
-    _spriteRequest: Cancelable | null | undefined;
+    _spriteRequest: AbortController | null | undefined;
     _layers: {
-        [_: string]: StyleLayer;
+        [_: string]: TypedStyleLayer;
     };
     _order: Array<string>;
     _drapedFirstOrder: Array<string>;
@@ -319,37 +372,47 @@ class Style extends Evented<MapEvents> {
     _symbolSourceCaches: {
         [_: string]: SourceCache;
     };
+    _fillExtrusionSourceCaches: {
+        [_: string]: SourceCache;
+    };
     _loaded: boolean;
-    _shouldPrecompile: boolean;
-    _precompileDone: boolean;
-    _rtlTextPluginCallback: any;
+    _drapingLoaded?: boolean;
+    _rasterArrayLoaded?: boolean;
+    _initialBroadcastDone: boolean;
+    _programPrecompiler: ProgramPrecompiler | null;
     _changes: StyleChanges;
-    _optionsChanged: boolean;
-    _layerOrderChanged: boolean;
-    _availableImages: Array<string>;
+    _optionsChanged!: boolean;
+    _availableImages: ImageId[];
+    _availableModels: StyleModelMap;
     _markersNeedUpdate: boolean;
     _brightness: number | null | undefined;
-    _configDependentLayers: Set<string>;
+    // Expression dependencies of every layer in the style tree, keyed by layer
+    // fqid and shared by reference between the root style and its fragments.
+    _layerExpressionDependencies: Map<string, LayerExpressionDependencies>;
     _config: ConfigSpecification | null | undefined;
     _initialConfig: {
         [key: string]: ConfigSpecification;
     } | null | undefined;
     _buildingIndex: BuildingIndex;
-    _transition: TransitionSpecification;
+    _transition!: TransitionSpecification;
+    _importedAsBasemap: boolean;
 
     crossTileSymbolIndex: CrossTileSymbolIndex;
-    pauseablePlacement: PauseablePlacement;
-    placement: Placement;
-    z: number;
+    pauseablePlacement!: PauseablePlacement;
+    placement!: Placement;
+    globalPlacement: GlobalPlacement | null;
+    // Cache of _driveGlobalPlacement's groupOrders, valid as long as _mergedOrderVersion
+    // matches _groupOrdersVersion (i.e. _mergedOrder hasn't been rebuilt since).
+    _groupOrders: PlacementGroupOrders | null;
+    _groupOrdersVersion: number;
+    z!: number;
 
     _has3DLayers: boolean;
-    _hasCircleLayers: boolean;
-    _hasSymbolLayers: boolean;
 
-    // exposed to allow stubbing by unit tests
-    static getSourceType: typeof getSourceType;
-    static setSourceType: typeof setSourceType;
-    static registerForPluginStateChange: typeof registerForPluginStateChange;
+    _worldview: string | undefined;
+    _hasAppearances: boolean;
+
+    _hasDataDrivenEmissive: boolean;
 
     constructor(map: MapboxMap, options: StyleOptions = {}) {
         super();
@@ -363,41 +426,54 @@ class Style extends Evented<MapEvents> {
 
         this.fragments = [];
         this.importDepth = options.importDepth || 0;
-        this.importsCache = options.importsCache || new Map();
+        this.importsCache = options.importsCache || new Map<string, StyleSpecification>();
         this.resolvedImports = options.resolvedImports || new Set();
 
-        this.transition = extend({}, defaultTransition);
+        this.transition = {...defaultTransition};
 
         this._buildingIndex = new BuildingIndex(this);
         this.crossTileSymbolIndex = new CrossTileSymbolIndex();
+        this.globalPlacement = null;
+        this._groupOrders = null;
+        this._groupOrdersVersion = -1;
 
         this._mergedOrder = [];
+        this._mergedOrderVersion = 0;
         this._drapedFirstOrder = [];
-        this._mergedLayers = {};
+        this._mergedLayers = Object.create(null) as Style['_mergedLayers'];
+        this._mergedIndoor = {};
+        this._indoorEnabled = false;
         this._mergedSourceCaches = {};
-        this._mergedOtherSourceCaches = {};
-        this._mergedSymbolSourceCaches = {};
+        // `_other/_symbol/_fillExtrusionSourceCaches` are indexed by the raw
+        // source ID from the style JSON, so a source named "__proto__" would
+        // otherwise mutate the registry's prototype. Use null-prototype
+        // objects here (and in their non-merged counterparts and in
+        // `mergeSources`) to make those assignments ordinary own properties.
+        this._mergedOtherSourceCaches = Object.create(null) as Style['_mergedOtherSourceCaches'];
+        this._mergedSymbolSourceCaches = Object.create(null) as Style['_mergedSymbolSourceCaches'];
+        this._mergedFillExtrusionSourceCaches = Object.create(null) as Style['_mergedFillExtrusionSourceCaches'];
+        this._mergedHdRoadCoverageSourceCaches = Object.create(null) as Style['_mergedHdRoadCoverageSourceCaches'];
+        this._hdCoverage = null;
+        this._hdElevation = null;
+        this._crossSourceElevationActive = false;
         this._clipLayerPresent = false;
+        this._hasAppearances = false;
 
         this._has3DLayers = false;
-        this._hasCircleLayers = false;
-        this._hasSymbolLayers = false;
+
+        this._importedAsBasemap = false;
 
         this._changes = options.styleChanges || new StyleChanges();
+
+        this._hasDataDrivenEmissive = false;
+
+        this.indoorManager = null;
 
         if (options.dispatcher) {
             this.dispatcher = options.dispatcher;
         } else {
             this.dispatcher = new Dispatcher(getWorkerPool(), this);
         }
-
-        if (options.imageManager) {
-            this.imageManager = options.imageManager;
-        } else {
-            this.imageManager = new ImageManager(this.map._spriteFormat);
-            this.imageManager.setEventedParent(this);
-        }
-        this.imageManager.createScope(this.scope);
 
         if (options.glyphManager) {
             this.glyphManager = options.glyphManager;
@@ -406,8 +482,36 @@ class Style extends Evented<MapEvents> {
                 options.localFontFamily ?
                     LocalGlyphMode.all :
                     (options.localIdeographFontFamily ? LocalGlyphMode.ideographs : LocalGlyphMode.none),
-                options.localFontFamily || options.localIdeographFontFamily);
+                options.localFontFamily || options.localIdeographFontFamily,
+                options.fontstackCompositing);
         }
+
+        const globalWorkerParams: WorkerInbox['setGlobalParams']['params'] = {
+            referrer: getReferrer(),
+            config: getBroadcastableConfig(),
+        };
+
+        // Send the UBO size limit to workers so they can size batches correctly for this device.
+        if (this.map.painter && this.map.painter.context) {
+            const maxUniformBlockSizeDwords = Math.floor(this.map.painter.context.maxUniformBlockSize / 4);
+            globalWorkerParams.contextOptions = {maxUniformBlockSizeDwords};
+        }
+
+        if (this.isRootStyle()) {
+            const {mode, fontFamily} = this.glyphManager.localGlyphs;
+            if (fontFamily && !isDocumentFont(fontFamily)) {
+                globalWorkerParams.localGlyphs = {mode, fontFamily};
+            }
+            this.dispatcher.broadcast('setGlobalParams', globalWorkerParams);
+        }
+
+        if (options.imageManager) {
+            this.imageManager = options.imageManager;
+        } else {
+            this.imageManager = new ImageManager(this.map._spriteFormat);
+            this.imageManager.setEventedParent(this);
+        }
+        this.imageManager.addScope(this.scope);
 
         if (options.modelManager) {
             this.modelManager = options.modelManager;
@@ -416,69 +520,57 @@ class Style extends Evented<MapEvents> {
             this.modelManager.setEventedParent(this);
         }
 
-        this._layers = {};
+        // Use a null-prototype object so a layer ID of "__proto__" (or any
+        // other inherited-property name) becomes an ordinary own property
+        // rather than mutating Object.prototype. The same hardening exists
+        // in StyleLayerIndex on the worker side.
+        this._layers = Object.create(null) as Style['_layers'];
         this._sourceCaches = {};
-        this._otherSourceCaches = {};
-        this._symbolSourceCaches = {};
+        this._otherSourceCaches = Object.create(null) as Style['_otherSourceCaches'];
+        this._symbolSourceCaches = Object.create(null) as Style['_symbolSourceCaches'];
+        this._fillExtrusionSourceCaches = Object.create(null) as Style['_fillExtrusionSourceCaches'];
+        this._hdCoverage = null;
+        this._hdElevation = null;
+        this._crossSourceElevationActive = false;
         this._loaded = false;
-        this._precompileDone = false;
-        this._shouldPrecompile = false;
+        this._drapingLoaded = undefined;
+        this._rasterArrayLoaded = undefined;
+        this._initialBroadcastDone = false;
+        this._programPrecompiler = this.map._precompilePrograms && this.isRootStyle() ?
+            new ProgramPrecompiler() :
+            null;
         this._availableImages = [];
+        this._availableModels = {};
         this._order = [];
         this._markersNeedUpdate = false;
 
-        this.options = options.configOptions ? options.configOptions : new Map();
-        this._configDependentLayers = options.configDependentLayers ? options.configDependentLayers : new Set();
+        this.options = options.configOptions ? options.configOptions : new Map<string, ConfigOptionValue>();
+        this._layerExpressionDependencies = options.layerExpressionDependencies ? options.layerExpressionDependencies : new Map<string, LayerExpressionDependencies>();
         this._config = options.config;
         this._styleColorTheme = {
             lut: null,
             lutLoading: false,
             lutLoadingCorrelationID: 0,
             colorTheme: null,
-            colorThemeOverride: options.colorThemeOverride
+            colorThemeOverride: options.colorThemeOverride!
         };
         this._styleColorThemeForScope = {};
         this._initialConfig = options.initialConfig;
-
-        this.dispatcher.broadcast('setReferrer', getReferrer());
-
-        const self = this;
-        this._rtlTextPluginCallback = Style.registerForPluginStateChange((event) => {
-            const state = {
-                pluginStatus: event.pluginStatus,
-                pluginURL: event.pluginURL
-            };
-            self.dispatcher.broadcast('syncRTLPluginState', state, (err, results: boolean[]) => {
-                triggerPluginCompletionEvent(err);
-                if (results) {
-                    const allComplete = results.every((elem) => elem);
-                    if (allComplete) {
-                        for (const id in self._sourceCaches) {
-                            const sourceCache = self._sourceCaches[id];
-                            const sourceCacheType = sourceCache.getSource().type;
-                            if (sourceCacheType === 'vector' || sourceCacheType === 'geojson') {
-                                sourceCache.reload(); // Should be a no-op if the plugin loads before any tiles load
-                            }
-                        }
-                    }
-                }
-            });
-        });
 
         this.on('data', (event) => {
             if (event.dataType !== 'source' || event.sourceDataType !== 'metadata') {
                 return;
             }
 
-            const source = this.getOwnSource(event.sourceId);
+            const source = this.getOwnSource(event.sourceId!);
             if (!source || !source.vectorLayerIds) {
                 return;
             }
 
             for (const layerId in this._layers) {
                 const layer = this._layers[layerId];
-                if (layer.source === source.id) {
-                    this._validateLayer(layer);
+                if (layer!.source === source.id) {
+                    this._validateLayer(layer!);
                 }
             }
         });
@@ -513,7 +605,7 @@ class Style extends Evented<MapEvents> {
             if (!url.startsWith('http')) {
                 try {
                     return new URL(url, location.href).toString();
-                } catch (_e: any) {
+                } catch (e) {
                     return url;
                 }
             }
@@ -527,23 +619,32 @@ class Style extends Evented<MapEvents> {
     _diffStyle(style: StyleSpecification | string, onStarted: (err: Error | null, isUpdateNeeded: boolean) => void, onFinished?: () => void) {
         this.globalId = this._getGlobalId(style);
 
+        // Fetch dev chunk, for string/URL path the fetch parallelises with the JSON request;
+        // for object path, validation will run synchronously and no-op for the first call
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        prepareDebug();
+
         const handleStyle = (json: StyleSpecification, callback: (err: Error | null, isUpdateNeeded: boolean) => void) => {
             try {
                 callback(null, this.setState(json, onFinished));
-            } catch (e: any) {
-                callback(e, false);
+            } catch (e) {
+                callback(e as Error, false);
             }
         };
 
         if (typeof style === 'string') {
             const url = this.map._requestManager.normalizeStyleURL(style);
-            const request = this.map._requestManager.transformRequest(url, ResourceType.Style);
-            getJSON(request, (error?: Error | null, json?: StyleSpecification) => {
-                if (error) {
-                    this.fire(new ErrorEvent(error));
-                } else if (json) {
-                    handleStyle(json, onStarted);
-                }
+            const controller = new AbortController();
+            this._request = {cancel: () => controller.abort()};
+            const load = async () => {
+                const request = await this.map._requestManager.transformRequest(url, ResourceType.Style, controller.signal);
+                const {data: json} = await getJSON<StyleSpecification>(request, controller.signal);
+                this._request = null;
+                handleStyle(json, onStarted);
+            };
+            load().catch((err: Error) => {
+                this._request = null;
+                if (!controller.signal.aborted) this.fire(new ErrorEvent(err));
             });
         } else if (typeof style === 'object') {
             handleStyle(style, onStarted);
@@ -562,37 +663,63 @@ class Style extends Evented<MapEvents> {
         const validate = typeof options.validate === 'boolean' ?
             options.validate : !isMapboxURL(url);
 
+        // Preload the dev-chunk fetch with the style JSON
+        // correctness is enforced via await in `_load`
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (validate) prepareDebug();
+
+        // A Standard URL already guarantees the Standard chunk, so start it a style round trip
+        // before `_updateSources` would. HD isn't speculated on: everything pulling it in
+        // Standard (procedural buildings, indoor, elevated roads) is off unless config says so.
+        if (url.startsWith('mapbox://styles/mapbox/standard')) {
+            // eslint-disable-next-line @typescript-eslint/no-floating-promises
+            prepareStandardMain();
+        }
+
         this.globalId = this._getGlobalId(url);
         url = this.map._requestManager.normalizeStyleURL(url, options.accessToken);
         this.resolvedImports.add(url);
 
         const cachedImport = this.importsCache.get(url);
-        if (cachedImport) return this._load(cachedImport, validate);
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (cachedImport) { this._load(cachedImport, validate); return; }
 
-        const request = this.map._requestManager.transformRequest(url, ResourceType.Style);
-        this._request = getJSON(request, (error?: Error, json?: StyleSpecification) => {
+        const controller = new AbortController();
+        this._request = {cancel: () => controller.abort()};
+        const load = async () => {
+            const request = await this.map._requestManager.transformRequest(url, ResourceType.Style, controller.signal);
+            const {data: json} = await getJSON<StyleSpecification>(request, controller.signal);
             this._request = null;
-            if (error) {
-                this.fire(new ErrorEvent(error));
-            } else if (json) {
-                this.importsCache.set(url, json);
-                return this._load(json, validate);
-            }
+            this.importsCache.set(url, json);
+            // eslint-disable-next-line @typescript-eslint/no-floating-promises
+            this._load(json, validate);
+        };
+        load().catch((err: Error) => {
+            this._request = null;
+            if (!controller.signal.aborted) this.fire(new ErrorEvent(err));
         });
     }
 
     loadJSON(json: StyleSpecification, options: StyleSetterOptions = {}): void {
         this.fire(new Event('dataloading', {dataType: 'style'}));
 
+        const validate = options.validate !== false;
+        // Preload the dev-chunk fetch with the browser.frame()
+        // correctness is enforced via await in `_load`
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        if (validate) prepareDebug();
+
         this.globalId = this._getGlobalId(json);
         this._request = browser.frame(() => {
             this._request = null;
-            this._load(json, options.validate !== false);
+            // eslint-disable-next-line @typescript-eslint/no-floating-promises
+            this._load(json, validate);
         });
     }
 
     loadEmpty() {
         this.fire(new Event('dataloading', {dataType: 'style'}));
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
         this._load(empty, false);
     }
 
@@ -600,23 +727,28 @@ class Style extends Evented<MapEvents> {
         imports: Array<ImportSpecification>,
         validate: boolean,
         beforeId?: string | null,
-    ): Promise<any> {
+    ): Promise<unknown> {
         // We take the root style into account when calculating the import depth.
         if (this.importDepth >= MAX_IMPORT_DEPTH - 1) {
             warnOnce(`Style doesn't support nesting deeper than ${MAX_IMPORT_DEPTH}`);
             return Promise.resolve();
         }
 
-        const waitForStyles = [];
+        const waitForStyles: Promise<void>[] = [];
         for (const importSpec of imports) {
             const style = this._createFragmentStyle(importSpec);
 
-            // Merge everything and update layers after the import style is settled.
+            // Merge everything and update layers after the import style is settled. Errors fired before
+            // the import is marked loaded mean it failed (request or validation); later ones are non-fatal.
             const waitForStyle = new Promise((resolve) => {
                 style.once('style.import.load', resolve);
-                style.once('error', resolve);
-            })
-                .then(() => this.mergeAll());
+                style.once('error', (e) => { if (!style._loaded) resolve(e); });
+            }).then(() => {
+                this.mergeAll();
+                // Fire a data event so that updateSources() runs after _mergedLayers is populated,
+                // ensuring tile fetches start promptly once merged state is ready.
+                this.fire(new Event('data', {dataType: 'style'}));
+            });
             waitForStyles.push(waitForStyle);
 
             // Load empty style if one of the ancestors was already
@@ -629,7 +761,21 @@ class Style extends Evented<MapEvents> {
             // Use previously cached style JSON if the import data is not set.
             const json = importSpec.data || this.importsCache.get(importSpec.url);
             if (json) {
-                style.loadJSON(json, {validate});
+                if (importSpec.data) {
+                    // Data is already in memory — use a microtask instead of RAF to avoid ~16ms delay.
+                    // loadJSON() schedules _load() via browser.frame() (RAF) which introduces an
+                    // unnecessary animation frame delay when the data is already available.
+                    style.fire(new Event('dataloading', {dataType: 'style'}));
+                    style.globalId = style._getGlobalId(json);
+                    // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                    if (validate) prepareDebug();
+                    queueMicrotask(() => {
+                        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                        style._load(json, validate);
+                    });
+                } else {
+                    style.loadJSON(json, {validate});
+                }
 
                 // Don't expose global ID for internal style to ensure
                 // that we don't send in telemetry Standard style as import
@@ -682,10 +828,10 @@ class Style extends Evented<MapEvents> {
         const scope = this.scope ? makeFQID(importSpec.id, this.scope) : importSpec.id;
 
         // Merge import config and initial config from the Map constructor
-        let config;
+        let config: ConfigSpecification | undefined;
         const initialConfig = this._initialConfig && this._initialConfig[scope];
         if (importSpec.config || initialConfig) {
-            config = extend({}, importSpec.config, initialConfig);
+            config = {...importSpec.config, ...initialConfig};
         }
 
         const style = new Style(this.map, {
@@ -702,8 +848,8 @@ class Style extends Evented<MapEvents> {
             modelManager: this.modelManager,
             config,
             configOptions: this.options,
-            colorThemeOverride: importSpec["color-theme"],
-            configDependentLayers: this._configDependentLayers
+            colorThemeOverride: importSpec["color-theme"]!,
+            layerExpressionDependencies: this._layerExpressionDependencies
         });
 
         // Bubble all events fired by the style to the map.
@@ -712,59 +858,127 @@ class Style extends Evented<MapEvents> {
         return style;
     }
 
-    _reloadImports() {
+    _reloadImports(initialLoad: boolean = false) {
         this.mergeAll();
         this._updateMapProjection();
-        this.updateConfigDependencies();
+        if (!initialLoad) {
+            this.updateConfigDependencies();
+        } else {
+            // Layers already hold live references to `this.options` (see
+            // `_reloadImports`'s broadcast comment below), so config values are
+            // baked in without a redundant `updateConfigDependencies()` pass.
+            // Lights/fog/snow/rain take their own defensive copy of the config
+            // map instead (needed so config-driven transitions can interpolate
+            // between an old and a new snapshot rather than seeing the same
+            // live map on both ends), so they still
+            // need this explicit refresh: at construction time, sibling
+            // imports may not have populated `this.options` yet. Reset (rather
+            // than transition) their displayed values: there is no
+            // earlier *visible* value to animate from, so snapping to the
+            // now-correct config value is the right initial-load behavior.
+            this._updateEnvConfig('reset');
+        }
+        this._updateLayers(this._dependentLayerIds((deps) => deps.isIndoorDependent));
         this.map._triggerCameraUpdate(this.camera);
 
-        this.dispatcher.broadcast('setLayers', {
-            layers: this._serializeLayers(this._order),
-            scope: this.scope,
-            options: this.options
-        });
+        // During root's initial-load batch, sibling fragments share a single
+        // config-options Map populated incrementally as each import calls
+        // updateConfig. A fragment that finishes first would broadcast setLayers
+        // with a stale snapshot missing sibling-fragment options — workers
+        // serialize that snapshot into their per-scope layer index, leaving
+        // cross-fragment ['config', _, _] expressions unresolved. Defer to
+        // root's _reloadImports, which runs after all imports have settled and
+        // ships one setLayers per scope with the final options.
+        //
+        // For runtime fragment additions (addImport, setImportUrl) the root has
+        // already broadcast — _initialBroadcastDone is true — and won't fire
+        // _reloadImports again. In that case the fragment broadcasts itself;
+        // its options Map already reflects the rest of the loaded style.
+        if (initialLoad && !this.isRootStyle() && !this.map.style!._initialBroadcastDone) return;
 
-        this._shouldPrecompile = this.map._precompilePrograms && this.isRootStyle();
+        if (initialLoad && this.isRootStyle()) {
+            this.forEachFragmentStyle((style: Style) => {
+                this.dispatcher.broadcast('setLayers', {
+                    layers: style._serializeLayers(style._order),
+                    scope: style.scope,
+                    options: style.options
+                });
+            });
+            this._initialBroadcastDone = true;
+        } else {
+            this.dispatcher.broadcast('setLayers', {
+                layers: this._serializeLayers(this._order),
+                scope: this.scope,
+                options: this.options
+            });
+        }
     }
 
     _isInternalStyle(json: StyleSpecification): boolean {
         return this.isRootStyle() && (json.fragment || (!!json.schema && json.fragment !== false));
     }
 
-    _load(json: StyleSpecification, validate: boolean) {
-        const schema = json.indoor ? expandSchemaWithIndoor(json.schema) : json.schema;
-
+    async _load(json: StyleSpecification, validate: boolean) {
         // This style was loaded as a root style, but it is marked as a fragment and/or has a schema. We instead load
         // it as an import with the well-known ID "basemap" to make sure that we don't expose the internals.
         if (this._isInternalStyle(json)) {
             const basemap = {id: 'basemap', data: json, url: ''};
-            const style = extend({}, empty, {imports: [basemap]});
+            const style = ({...empty, imports: [basemap], ...(json.center ? {center: json.center} : {}),
+                ...(json.bearing ? {bearing: json.bearing} : {}),
+                ...(json.pitch ? {pitch: json.pitch} : {}),
+                ...(json.zoom ? {zoom: json.zoom} : {}),
+                ...(json.light ? {light: json.light} : {})}) as StyleSpecification;
+            this._importedAsBasemap = true;
+            // eslint-disable-next-line @typescript-eslint/no-floating-promises
             this._load(style, validate);
             return;
         }
 
-        this.updateConfig(this._config, schema);
+        // In ESM builds, the dev chunk (validators) is dynamically imported.
+        // Await it before validating top-level style JSON so the call below
+        // is meaningful — `validateStyle` no-ops when `Debug` isn't loaded yet.
+        if (validate) {
+            await prepareDebug();
+            // Check the map wasn't removed while awaiting the dev chunk.
+            if (!this.dispatcher.actors.length) return;
+            if (emitValidationErrors(this, validateStyle(json))) {
+                return;
+            }
+        }
 
-        if (validate && emitValidationErrors(this, validateStyle(json))) {
-            return;
+        // Issue the iconset request before any style processing as it needs only the URL and the request manager
+        if (json.sprite) {
+            this._loadIconset(json.sprite);
         }
 
         this._loaded = true;
+
+        // Errors fired before the style is marked loaded are treated as load failures by the parent style.
+        this.updateConfig(this._config, json.schema);
+
+        // Issue TileJSON requests immediately, before the expensive deep clone of the full style JSON.
+        // addSource() does not depend on this.stylesheet, so it's safe to call here.
+        // By the time TileJSON responses arrive (~100ms), clone() will have long since completed.
+        for (const id in json.sources) {
+            this.addSource(id, json.sources[id]!, {validate: false, isInitialLoad: true});
+        }
+
         this.stylesheet = clone(json);
 
         const proceedWithStyleLoad = () => {
-            for (const id in json.sources) {
-                this.addSource(id, json.sources[id], {validate: false, isInitialLoad: true});
+            if (json.iconsets) {
+                for (const id in json.iconsets) {
+                    this.addIconset(id, json.iconsets[id]!);
+                }
             }
 
-            if (json.sprite) {
-                this._loadIconset(json.sprite);
-            } else {
+            if (!json.sprite) {
                 this.imageManager.setLoaded(true, this.scope);
-                this.dispatcher.broadcast('spriteLoaded', {scope: this.scope, isLoaded: true});
+                this.dispatcher.broadcast('spriteLoaded', {scope: this.scope});
             }
 
-            this.glyphManager.setURL(json.glyphs, this.scope);
+            // for style fragments, only set a glyphs url if it's not already set by the root style (GLJS-1345)
+            if (!this.glyphManager.url && json.glyphs) this.glyphManager.setURL(json.glyphs);
 
             const layers: Array<LayerSpecification> = deref(this.stylesheet.layers);
             this._order = layers.map((layer) => layer.id);
@@ -774,8 +988,8 @@ class Style extends Evented<MapEvents> {
             }
 
             if (this.stylesheet.lights) {
-                if (this.stylesheet.lights.length === 1 && this.stylesheet.lights[0].type === "flat") {
-                    const flatLight: FlatLightSpecification = this.stylesheet.lights[0];
+                if (this.stylesheet.lights.length === 1 && this.stylesheet.lights[0]!.type === "flat") {
+                    const flatLight: FlatLightSpecification = this.stylesheet.lights[0]!;
                     this.light = new Light(flatLight.properties, flatLight.id);
                 } else {
                     this.setLights(this.stylesheet.lights);
@@ -786,13 +1000,18 @@ class Style extends Evented<MapEvents> {
                 this.light = new Light(this.stylesheet.light);
             }
 
-            this._layers = {};
+            this._layers = Object.create(null) as Style['_layers'];
+            let hasPendingHdCoverage = false;
             for (const layer of layers) {
                 const styleLayer = createStyleLayer(layer, this.scope, this._styleColorTheme.lut, this.options);
-                if (styleLayer.configDependencies.size !== 0) this._configDependentLayers.add(styleLayer.fqid);
+                this._layerExpressionDependencies.set(styleLayer.fqid, new LayerExpressionDependencies(styleLayer));
+                this._hasAppearances = this._hasAppearances || styleLayer.getAppearances().length !== 0;
                 styleLayer.setEventedParent(this, {layer: {id: styleLayer.id}});
                 this._layers[styleLayer.id] = styleLayer;
 
+                if (this._updateHdCoverageSourceCache(styleLayer)) {
+                    hasPendingHdCoverage = true;
+                }
                 const sourceCache = this.getOwnLayerSourceCache(styleLayer);
                 const shadowsEnabled = !!this.directionalLight && this.directionalLight.shadowsEnabled();
 
@@ -801,18 +1020,40 @@ class Style extends Evented<MapEvents> {
                 }
             }
 
+            // In ESM builds HD loads lazily — `_updateHdCoverageSourceCache` is a no-op when
+            // HD hasn't resolved yet. Re-run setup and re-merge after the module loads so the
+            // coverage source cache is properly created and merged.
+            if (hasPendingHdCoverage) {
+                // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                prepareHDMain().then(() => {
+                    if (!this.map) return;
+                    for (const layerId in this._layers) {
+                        this._updateHdCoverageSourceCache(this._layers[layerId]!);
+                    }
+                    this.map.style!.mergeAll();
+                    const transform = this.map.transform;
+                    for (const fqid in this.map.style!._mergedHdRoadCoverageSourceCaches) {
+                        const sc = this.map.style!._mergedHdRoadCoverageSourceCaches[fqid];
+                        sc!.used = true;
+                        if (transform) sc!.update(transform);
+                    }
+                    this.map._update();
+                });
+            }
+
             if (this.stylesheet.featuresets) {
                 this.setFeaturesetSelectors(this.stylesheet.featuresets);
             }
 
             if (this.stylesheet.models) {
-                this.modelManager.addModels(this.stylesheet.models, this.scope);
+                this.addModelURLs(this.stylesheet.models);
             }
 
             const terrain = this.stylesheet.terrain;
             if (terrain) {
                 this.checkCanvasFingerprintNoise();
                 if (!this.disableElevatedTerrain && !this.terrainSetForDrapingOnly()) {
+                    this._startLiteLoad();
                     this._createTerrain(terrain, DrapeRenderMode.elevated);
                 }
             }
@@ -838,17 +1079,23 @@ class Style extends Evented<MapEvents> {
             const isRootStyle = this.isRootStyle();
 
             if (json.imports) {
-                this._loadImports(json.imports, validate).then(() => {
-                    this._reloadImports();
-                    this.fire(new Event(isRootStyle ? 'style.load' : 'style.import.load'));
-                });
+                this._loadImports(json.imports, validate)
+                    .then(() => {
+                        this._reloadImports(true);
+                        this.fire(new Event(isRootStyle ? 'style.load' : 'style.import.load'));
+                    })
+                    .catch((e) => {
+                        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+                        this.fire(new ErrorEvent(new Error('Failed to load imports', e)));
+                        this.fire(new Event(isRootStyle ? 'style.load' : 'style.import.load'));
+                    });
             } else {
-                this._reloadImports();
+                this._reloadImports(true);
                 this.fire(new Event(isRootStyle ? 'style.load' : 'style.import.load'));
             }
         };
 
-        this._styleColorTheme.colorTheme = this.stylesheet['color-theme'];
+        this._styleColorTheme.colorTheme = this.stylesheet['color-theme']!;
         const colorTheme = this._styleColorTheme.colorThemeOverride ? this._styleColorTheme.colorThemeOverride : this._styleColorTheme.colorTheme;
         if (colorTheme) {
             const data = this._evaluateColorThemeData(colorTheme);
@@ -868,17 +1115,22 @@ class Style extends Evented<MapEvents> {
         return this.importDepth === 0;
     }
 
+    hasAppearances(): boolean {
+        return this._hasAppearances || this.fragments.some((f => f.style.hasAppearances()));
+    }
+
     mergeAll() {
-        let light;
-        let ambientLight;
-        let directionalLight;
-        let terrain;
-        let fog;
-        let snow;
-        let rain;
-        let projection;
-        let transition;
-        let camera;
+        this._hasCameraDependentConfig = undefined;
+        let light: Light | undefined;
+        let ambientLight: Lights<Ambient> | null | undefined;
+        let directionalLight: Lights<Directional> | null | undefined;
+        let terrain: Terrain | null | undefined;
+        let fog: Fog | null | undefined;
+        let snow: Snow | null | undefined;
+        let rain: Rain | null | undefined;
+        let projection: ProjectionSpecification | undefined;
+        let transition: TransitionSpecification | undefined;
+        let camera: CameraSpecification | undefined;
         const styleColorThemeForScope: {
             [_: string]: StyleColorTheme;
         } = {};
@@ -890,6 +1142,9 @@ class Style extends Evented<MapEvents> {
 
         this.forEachFragmentStyle((style: Style) => {
             if (!style.stylesheet) return;
+
+            if (style.disableElevatedTerrain)
+                this.disableElevatedTerrain = true;
 
             if (style.light != null)
                 light = style.light;
@@ -931,7 +1186,7 @@ class Style extends Evented<MapEvents> {
             styleColorThemeForScope[style.scope] = style._styleColorTheme;
         });
 
-        this.light = light;
+        this.light = light!;
         this.ambientLight = ambientLight;
         this.directionalLight = directionalLight;
         this.fog = fog;
@@ -948,10 +1203,16 @@ class Style extends Evented<MapEvents> {
         // Use perspective camera as a fallback if no camera is specified
         this.camera = camera || {'camera-projection': 'perspective'};
         this.projection = projection || {name: 'mercator'};
-        this.transition = extend({}, defaultTransition, transition);
+        this.transition = {...defaultTransition, ...transition};
 
         this.mergeSources();
         this.mergeLayers();
+        this.mergeIndoor();
+
+        // Style state (projection / terrain / fog / lights) just settled; rebuild the precompile queue
+        // so it sees the merged axes, not whatever was set before imports resolved. mergeAll runs at
+        // initial load (once per import resolution) and on state changes via _reloadImports / setState.
+        if (this._programPrecompiler) this._programPrecompiler.reset();
     }
 
     forEachFragmentStyle(fn: (style: Style) => void) {
@@ -999,7 +1260,7 @@ class Style extends Evented<MapEvents> {
     }
 
     mergeTerrain() {
-        let terrain;
+        let terrain: Terrain | null | undefined;
 
         // Reset terrain that might have been set by a previous merge
         if (this.terrain && this.terrain.scope !== this.scope) {
@@ -1019,10 +1280,13 @@ class Style extends Evented<MapEvents> {
         } else {
             this.terrain = terrain;
         }
+
+        // Terrain axis flipped — rebuild precompile to pick up the new gating.
+        if (this._programPrecompiler) this._programPrecompiler.reset();
     }
 
     mergeProjection() {
-        let projection;
+        let projection: ProjectionSpecification | undefined;
 
         this.forEachFragmentStyle((style: Style) => {
             if (style.stylesheet.projection != null)
@@ -1030,48 +1294,136 @@ class Style extends Evented<MapEvents> {
         });
 
         this.projection = projection || {name: 'mercator'};
+
+        // Projection axis flipped — rebuild precompile to pick up the new globe gating.
+        if (this._programPrecompiler) this._programPrecompiler.reset();
     }
 
     mergeSources() {
         const mergedSourceCaches: Record<string, SourceCache> = {};
-        const mergedOtherSourceCaches: Record<string, SourceCache> = {};
-        const mergedSymbolSourceCaches: Record<string, SourceCache> = {};
+        // `_other/_symbol/_fillExtrusionSourceCaches` are keyed by raw source
+        // IDs from the style JSON, so the root-scope FQID can collapse to
+        // "__proto__". Use null-prototype objects here so that assignment
+        // creates an own property rather than touching the prototype chain.
+        const mergedOtherSourceCaches: Record<string, SourceCache> = Object.create(null) as Record<string, SourceCache>;
+        const mergedSymbolSourceCaches: Record<string, SourceCache> = Object.create(null) as Record<string, SourceCache>;
+        const mergedFillExtrusionSourceCaches: Record<string, SourceCache> = Object.create(null) as Record<string, SourceCache>;
+        const mergedHdRoadCoverageSourceCaches: Record<string, SourceCache> = Object.create(null) as Record<string, SourceCache>;
 
         this.forEachFragmentStyle((style: Style) => {
             for (const id in style._sourceCaches) {
                 const fqid = makeFQID(id, style.scope);
-                mergedSourceCaches[fqid] = style._sourceCaches[id];
+                mergedSourceCaches[fqid] = style._sourceCaches[id]!;
             }
 
             for (const id in style._otherSourceCaches) {
                 const fqid = makeFQID(id, style.scope);
-                mergedOtherSourceCaches[fqid] = style._otherSourceCaches[id];
+                mergedOtherSourceCaches[fqid] = style._otherSourceCaches[id]!;
             }
 
             for (const id in style._symbolSourceCaches) {
                 const fqid = makeFQID(id, style.scope);
-                mergedSymbolSourceCaches[fqid] = style._symbolSourceCaches[id];
+                mergedSymbolSourceCaches[fqid] = style._symbolSourceCaches[id]!;
+            }
+
+            for (const id in style._fillExtrusionSourceCaches) {
+                const fqid = makeFQID(id, style.scope);
+                mergedFillExtrusionSourceCaches[fqid] = style._fillExtrusionSourceCaches[id]!;
+            }
+
+            if (style._hdCoverage) {
+                const coverageCaches = style._hdCoverage.coverageSourceCaches;
+                for (const id in coverageCaches) {
+                    mergedHdRoadCoverageSourceCaches[makeFQID(id, style.scope)] = coverageCaches[id]!;
+                }
             }
         });
 
         this._mergedSourceCaches = mergedSourceCaches;
         this._mergedOtherSourceCaches = mergedOtherSourceCaches;
         this._mergedSymbolSourceCaches = mergedSymbolSourceCaches;
+        this._mergedFillExtrusionSourceCaches = mergedFillExtrusionSourceCaches;
+        this._mergedHdRoadCoverageSourceCaches = mergedHdRoadCoverageSourceCaches;
+
+        if (Object.keys(mergedHdRoadCoverageSourceCaches).length > 0 && !this._hdCoverage && HD.HdCoverageState) {
+            this._hdCoverage = new HD.HdCoverageState();
+        }
+
+        if (HD.updateCrossSourceElevationGate) HD.updateCrossSourceElevationGate(this);
+    }
+
+    mergeIndoor() {
+        this._mergedIndoor = {};
+        this.forEachFragmentStyle((style: Style) => {
+            if (style.stylesheet && style.stylesheet.indoor) {
+                for (const indoor of Object.values(style.stylesheet.indoor)) {
+                    const indoorSpec = indoor;
+                    const fqid = makeFQID(indoorSpec.sourceId, style.scope);
+                    this._mergedIndoor[fqid] = new Set(indoorSpec.sourceLayers || []);
+                }
+            }
+        });
+
+        this._updateIndoorEnabled();
+    }
+
+    // Recompute whether indoor is actually active. Styles like Standard declare an `indoor`
+    // block unconditionally, but gate the indoor layers behind a config option (`showIndoor`,
+    // off by default). Loading the HD module — and parsing indoor data on the worker — is only
+    // worthwhile when at least one layer drawing from an indoor source is visible. Re-run on
+    // config changes so toggling that option turns indoor on/off without a tile-data probe.
+    _updateIndoorEnabled() {
+        const wasEnabled = this._indoorEnabled;
+        this._indoorEnabled = false;
+        if (Object.keys(this._mergedIndoor).length > 0) {
+            for (const fqid of this._mergedOrder) {
+                const layer = this._mergedLayers[fqid]!;
+                if (layer.visibility === 'none') continue;
+                if (this._mergedIndoor[makeFQID(layer.source, layer.scope)]) {
+                    this._indoorEnabled = true;
+                    break;
+                }
+            }
+        }
+        // Create the IndoorManager (and load HD on both threads) the first time indoor turns
+        // on. _initIndoorManager reloads indoor sources so the worker re-parses them once the
+        // manager — and thus the indoor tile options — are available.
+        if (this._indoorEnabled && !wasEnabled && !this.indoorManager) {
+            // eslint-disable-next-line @typescript-eslint/no-floating-promises
+            prepareHDMain().then(() => { this._initIndoorManager(); });
+        }
+    }
+
+    _initIndoorManager(): void {
+        if (this.indoorManager || !HD.IndoorManager || !this.isRootStyle() || Object.keys(this._mergedIndoor).length === 0) {
+            return;
+        }
+        this.indoorManager = new HD.IndoorManager(this, this._loaded);
+        // If the style had already finished loading before the HD module resolved,
+        // reload indoor sources so they are re-parse on the worker with the now-available IndoorManager.
+        if (this._loaded) {
+            for (const fqid of Object.keys(this._mergedIndoor)) {
+                const sourceCache = this._mergedSourceCaches[fqid] || this._mergedOtherSourceCaches[fqid];
+                if (sourceCache) sourceCache.reload();
+            }
+        }
     }
 
     mergeLayers() {
-        const slots: Record<string, StyleLayer[]> = {};
-        const mergedOrder: StyleLayer[] = [];
-        const mergedLayers: Record<string, StyleLayer> = {};
+        const slots: Record<string, TypedStyleLayer[]> = {};
+        const mergedOrder: TypedStyleLayer[] = [];
+        // Keys are FQIDs that collapse to the raw layer ID at root scope, so
+        // a layer named "__proto__" would otherwise mutate this object's
+        // prototype rather than being stored as an own property. Match the
+        // null-prototype hardening used for the unmerged `_layers` registry.
+        const mergedLayers: Record<string, TypedStyleLayer> = Object.create(null) as Record<string, TypedStyleLayer>;
 
         this._mergedSlots = [];
         this._has3DLayers = false;
-        this._hasCircleLayers = false;
-        this._hasSymbolLayers = false;
 
         this.forEachFragmentStyle((style: Style) => {
             for (const layerId of style._order) {
-                const layer = style._layers[layerId];
+                const layer = style._layers[layerId]!;
                 if (layer.type === 'slot') {
                     const slotName = getNameFromFQID(layerId);
                     if (slots[slotName]) continue;
@@ -1079,7 +1431,7 @@ class Style extends Evented<MapEvents> {
                 }
 
                 if (layer.slot && slots[layer.slot]) {
-                    slots[layer.slot].push(layer);
+                    slots[layer.slot]!.push(layer);
                     continue;
                 }
 
@@ -1089,7 +1441,9 @@ class Style extends Evented<MapEvents> {
 
         this._mergedOrder = [];
 
-        const sort = (layers: StyleLayer[] = []) => {
+        let last3DLayerIdx = -1;
+
+        const sort = (layers: TypedStyleLayer[] = []) => {
             for (const layer of layers) {
                 if (layer.type === 'slot') {
                     const slotName = getNameFromFQID(layer.id);
@@ -1101,9 +1455,10 @@ class Style extends Evented<MapEvents> {
                     mergedLayers[fqid] = layer;
 
                     // Typed layer bookkeeping
-                    if (layer.is3D()) this._has3DLayers = true;
-                    if (layer.type === 'circle') this._hasCircleLayers = true;
-                    if (layer.type === 'symbol') this._hasSymbolLayers = true;
+                    if (layer.is3D(!!this.terrain)) {
+                        this._has3DLayers = true;
+                        last3DLayerIdx = this._mergedOrder.length - 1;
+                    }
                     if (layer.type === 'clip') this._clipLayerPresent = true;
                 }
             }
@@ -1111,31 +1466,43 @@ class Style extends Evented<MapEvents> {
 
         sort(mergedOrder);
 
-        // Sort symbols with occlusion opacity to be rendered after all 3D layers
-        this._mergedOrder.sort((layerName1: string, layerName2: string) => {
-            const l1 = mergedLayers[layerName1];
-            const l2 = mergedLayers[layerName2];
+        // Sort symbols with occlusion opacity to be rendered after last 3D layer
+        if (this._has3DLayers) {
+            const priorities: Record<string, number> = {};
 
-            if ((l1 as SymbolStyleLayer).hasInitialOcclusionOpacityProperties) {
-                if (l2.is3D()) {
-                    return 1;
+            for (let i = 0; i < this._mergedOrder.length; ++i) {
+                const layerName = this._mergedOrder[i]!;
+                const layer = mergedLayers[layerName];
+
+                // All layers after last 3D layer are left unchanged
+                // If there are occlusion layers before last 3D layer they are placed tight after it keeping their relative order
+
+                if (i === last3DLayerIdx) {
+                    priorities[layerName] = 1;
+                } else if (i < last3DLayerIdx) {
+                    if ((layer as SymbolStyleLayer).hasOcclusionOpacityProperties) {
+                        priorities[layerName] = 2;
+                    } else {
+                        priorities[layerName] = 0;
+                    }
+                } else {
+                    priorities[layerName] = 4;
                 }
-                return 0;
             }
 
-            if (l1.is3D()) {
-                if ((l2 as SymbolStyleLayer).hasInitialOcclusionOpacityProperties) {
-                    return -1;
-                }
-                return 0;
-            }
+            this._mergedOrder.sort((layerName1: string, layerName2: string) => {
+                const p1 = priorities[layerName1];
+                const p2 = priorities[layerName2];
 
-            return 0;
-        });
+                return p1! - p2!;
+            });
+        }
 
         this._mergedLayers = mergedLayers;
+        this._mergedOrderVersion++;
         this.updateDrapeFirstLayers();
         this._buildingIndex.processLayersChanged();
+        this._updateDataDrivenEmissiveStrength();
     }
 
     terrainSetForDrapingOnly(): boolean {
@@ -1147,7 +1514,7 @@ class Style extends Evented<MapEvents> {
     }
 
     setCamera(camera: CameraSpecification): Style {
-        this.stylesheet.camera = extend({}, this.stylesheet.camera, camera);
+        this.stylesheet.camera = {...this.stylesheet.camera, ...camera};
         this.camera = this.stylesheet.camera;
         return this;
     }
@@ -1156,8 +1523,7 @@ class Style extends Evented<MapEvents> {
         if (!theme.data) {
             return null;
         }
-        const properties = evaluateColorThemeProperties(this.scope, theme, this.options);
-        return properties.get('data');
+        return evaluateColorThemeData(this.scope, theme.data, this.options);
     }
 
     _loadColorTheme(inputData: string | null): Promise<void> {
@@ -1178,8 +1544,9 @@ class Style extends Evented<MapEvents> {
             if (!colorThemeData.startsWith(dataURLPrefix)) {
                 colorThemeData = dataURLPrefix + colorThemeData;
             }
+
             // Reserved image name, which references the LUT in the image manager
-            const styleLutName = 'mapbox-reserved-lut';
+            const styleLutName = ImageId.from('mapbox-reserved-lut');
 
             const lutImage = new Image();
             lutImage.src = colorThemeData;
@@ -1214,7 +1581,7 @@ class Style extends Evented<MapEvents> {
                     reject(new Error('Missing LUT image.'));
                 } else {
                     this._styleColorTheme.lut = {
-                        image: image.data,
+                        image: image.data!,
                         data: inputData
                     };
                     resolve();
@@ -1239,6 +1606,13 @@ class Style extends Evented<MapEvents> {
     }
 
     applyProjectionUpdate() {
+        // Kick off Lite load as early as possible whenever globe is active — even before
+        // the style finishes loading — so the terrain renderer factory is registered by
+        // the time the first globe frame renders.
+        if (this.map.transform.projection.requiresDraping) {
+            this._startLiteLoad();
+        }
+
         if (!this._loaded) return;
         this.dispatcher.broadcast('setProjection', this.map.transform.projectionOptions);
 
@@ -1263,65 +1637,99 @@ class Style extends Evented<MapEvents> {
         }
     }
 
+    /**
+     * Loads a sprite from the given URL.
+     * @fires Map.event:data Fires `data` with `{dataType: 'style'}` to indicate that sprite loading is complete.
+     */
     _loadSprite(url: string) {
-        this._spriteRequest = loadSprite(url, this.map._requestManager, (err, images) => {
+        const controller = new AbortController();
+        this._spriteRequest = controller;
+        loadSprite(url, this.map._requestManager, controller.signal, (err, images) => {
             this._spriteRequest = null;
             if (err) {
+                this.dispatcher.broadcast('spriteLoaded', {scope: this.scope});
                 this.fire(new ErrorEvent(err));
             } else if (images) {
+                const styleImageMap: StyleImageMap<ImageId> = new Map();
                 for (const id in images) {
-                    this.imageManager.addImage(id, this.scope, images[id]);
+                    styleImageMap.set(ImageId.from(id), images[id]!);
                 }
+                this.addImages(styleImageMap, true);
             }
 
             this.imageManager.setLoaded(true, this.scope);
-            this._availableImages = this.imageManager.listImages(this.scope);
-            this.dispatcher.broadcast('setImages', {
-                scope: this.scope,
-                images: this._availableImages
-            });
-            this.dispatcher.broadcast('spriteLoaded', {scope: this.scope, isLoaded: true});
             this.fire(new Event('data', {dataType: 'style'}));
         });
     }
 
+    addIconset(iconsetId: string, iconset: IconsetSpecification) {
+        if (iconset.type === 'sprite') {
+            this._loadSprite(iconset.url);
+            return;
+        }
+
+        const sourceCache = this.getOwnSourceCache(iconset.source);
+        if (!sourceCache) {
+            this.fire(new ErrorEvent(new Error(`Source "${iconset.source}" as specified by iconset "${iconsetId}" does not exist and cannot be used as an iconset source`)));
+            return;
+        }
+
+        const source = sourceCache.getSource();
+        if (source.type !== 'raster-array') {
+            this.fire(new ErrorEvent(new Error(`Source "${iconset.source}" as specified by iconset "${iconsetId}" is not a "raster-array" source and cannot be used as an iconset source`)));
+            return;
+        }
+
+        const imageProvider = new ImageProvider(iconsetId, this.scope, sourceCache);
+        this.imageManager.addImageProvider(imageProvider, this.scope);
+    }
+
+    removeIconset(iconsetId: string) {
+        this.imageManager.removeImageProvider(iconsetId, this.scope);
+    }
+
+    /**
+     * Loads an iconset from the given URL. If the sprite is not a Mapbox URL, it loads a raster sprite.
+     * @fires Map.event:data Fires `data` with `{dataType: 'style'}` to indicate that sprite loading is complete.
+     */
     _loadIconset(url: string) {
-        // If the sprite is not a mapbox URL, we load
-        // raster sprite if icon_set is not specified explicitly.
+        // For non-Mapbox URLs, automatically fall back to raster sprite loading.
+        // 'raster' and 'icon_set' are reserved for internal/test use only.
         if ((!isMapboxURL(url) && this.map._spriteFormat !== 'icon_set') || this.map._spriteFormat === 'raster') {
             this._loadSprite(url);
             return;
         }
 
+        // At runtime _spriteFormat is always 'auto'
         const isFallbackExists = this.map._spriteFormat === 'auto';
 
-        this._spriteRequest = loadIconset(url, this.map._requestManager, (err, images) => {
+        const controller = new AbortController();
+        this._spriteRequest = controller;
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        loadIconset(url, this.map._requestManager, controller.signal, (err, images) => {
             this._spriteRequest = null;
             if (err) {
                 // Try to fallback to raster sprite
                 if (isFallbackExists) {
                     this._loadSprite(url);
                 } else {
+                    this.dispatcher.broadcast('spriteLoaded', {scope: this.scope});
                     this.fire(new ErrorEvent(err));
                 }
             } else if (images) {
+                const styleImageMap: StyleImageMap<ImageId> = new Map();
                 for (const id in images) {
-                    this.imageManager.addImage(id, this.scope, images[id]);
+                    styleImageMap.set(ImageId.from(id), images[id]!);
                 }
+                this.addImages(styleImageMap, true);
             }
 
             this.imageManager.setLoaded(true, this.scope);
-            this._availableImages = this.imageManager.listImages(this.scope);
-            this.dispatcher.broadcast('setImages', {
-                scope: this.scope,
-                images: this._availableImages
-            });
-            this.dispatcher.broadcast('spriteLoaded', {scope: this.scope, isLoaded: true});
             this.fire(new Event('data', {dataType: 'style'}));
         });
     }
 
-    _validateLayer(layer: StyleLayer) {
+    _validateLayer(layer: TypedStyleLayer) {
         const source = this.getOwnSource(layer.source);
         if (!source) {
             return;
@@ -1332,7 +1740,7 @@ class Style extends Evented<MapEvents> {
             return;
         }
 
-        if (source.type === 'geojson' || (source.vectorLayerIds && source.vectorLayerIds.indexOf(sourceLayer) === -1)) {
+        if (source.type === 'geojson' || (source.vectorLayerIds && !source.vectorLayerIds.includes(sourceLayer))) {
             this.fire(new ErrorEvent(new Error(
                 `Source layer "${sourceLayer}" ` +
                 `does not exist on source "${source.id}" ` +
@@ -1349,16 +1757,29 @@ class Style extends Evented<MapEvents> {
             return false;
 
         for (const id in this._sourceCaches)
-            if (!this._sourceCaches[id].loaded())
+            if (!this._sourceCaches[id]!.loaded())
                 return false;
 
         if (!this.imageManager.isLoaded())
+            return false;
+
+        if (this.imageManager.hasPatternsInFlight())
             return false;
 
         if (!this.modelManager.isLoaded())
             return false;
 
         if (this._styleColorTheme.lutLoading)
+            return false;
+
+        if (this._drapingLoaded === false)
+            return false;
+
+        // Precipitation is drawn by the lazily loaded HD module in ESM builds.
+        if ((this.rain || this.snow) && !HD.loaded)
+            return false;
+
+        if (this._rasterArrayLoaded === false)
             return false;
 
         for (const {style} of this.fragments) {
@@ -1368,7 +1789,7 @@ class Style extends Evented<MapEvents> {
         return true;
     }
 
-    _serializeImports(): Array<ImportSpecification> | void {
+    _serializeImports(): Array<ImportSpecification> | undefined {
         if (!this.stylesheet.imports) return undefined;
 
         return this.stylesheet.imports.map((importSpec, index) => {
@@ -1381,13 +1802,12 @@ class Style extends Evented<MapEvents> {
         });
     }
 
-    _serializeSources(): {
-        [sourceId: string]: SourceSpecification;
-        } {
-        const sources: Record<string, any> = {};
+    _serializeSources(): Record<string, SourceSpecification> {
+        const sources: Record<string, SourceSpecification> = {};
         for (const cacheId in this._sourceCaches) {
-            const source = this._sourceCaches[cacheId].getSource();
+            const source = this._sourceCaches[cacheId]!.getSource();
             if (!sources[source.id]) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                 sources[source.id] = source.serialize();
             }
         }
@@ -1396,7 +1816,7 @@ class Style extends Evented<MapEvents> {
     }
 
     _serializeLayers(ids: Array<string>): Array<LayerSpecification> {
-        const serializedLayers = [];
+        const serializedLayers: LayerSpecification[] = [];
         for (const id of ids) {
             const layer = this._layers[id];
             if (layer && layer.type !== 'custom') {
@@ -1454,20 +1874,37 @@ class Style extends Evented<MapEvents> {
             return true;
         }
 
-        for (const id in this._sourceCaches) {
-            if (this._sourceCaches[id].hasTransition()) {
+        for (const id in this._mergedSourceCaches) {
+            if (this._mergedSourceCaches[id]!.hasTransition()) {
                 return true;
             }
         }
 
-        for (const layerId in this._layers) {
-            const layer = this._layers[layerId];
-            if (layer.hasTransition()) {
+        for (const layerId in this._mergedLayers) {
+            const layer = this._mergedLayers[layerId];
+            if (layer!.hasTransition()) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    _updateDataDrivenEmissiveStrength() {
+        for (const layerId in this._mergedLayers) {
+            const layer = this._mergedLayers[layerId];
+
+            const value = layer!.getPaintPropertyValue('line-emissive-strength');
+            if (value && value.isDataDriven()) {
+                this._hasDataDrivenEmissive = true;
+                return;
+            }
+        }
+        this._hasDataDrivenEmissive = false;
+    }
+
+    hasDataDrivenEmissiveStrength(): boolean {
+        return this._hasDataDrivenEmissive;
     }
 
     get order(): Array<string> {
@@ -1487,7 +1924,7 @@ class Style extends Evented<MapEvents> {
         return drapingEnabled ? this.order : this._mergedOrder;
     }
 
-    isLayerDraped(layer: StyleLayer): boolean {
+    isLayerDraped(layer: TypedStyleLayer): boolean {
         if (!this.terrain) return false;
         return layer.isDraped(this.getLayerSourceCache(layer));
     }
@@ -1498,7 +1935,7 @@ class Style extends Evented<MapEvents> {
         }
     }
 
-    _checkLayer(layerId: string): StyleLayer | null | undefined {
+    _checkLayer(layerId: string): TypedStyleLayer | null | undefined {
         const layer = this.getOwnLayer(layerId);
         if (!layer) {
             this.fire(new ErrorEvent(new Error(`The layer '${layerId}' does not exist in the map's style.`)));
@@ -1516,38 +1953,30 @@ class Style extends Evented<MapEvents> {
         return source;
     }
 
-    precompilePrograms(layer: StyleLayer, parameters: EvaluationParameters) {
-        const painter = this.map.painter;
-
-        if (!painter) {
+    _resolveLayerFragment(layerId: string): {layer: TypedStyleLayer, fragment: Style} | undefined {
+        const layer = this.getLayer(layerId);
+        if (!layer) {
+            this.fire(new ErrorEvent(new Error(`The layer '${layerId}' does not exist in the map's style.`)));
             return;
         }
+        const fragment = this.getFragmentStyle(layer.scope);
+        if (!fragment) return;
+        return {layer, fragment};
+    }
 
-        for (let i = (layer.minzoom || DEFAULT_MIN_ZOOM); i < (layer.maxzoom || DEFAULT_MAX_ZOOM); i++) {
-            const programIds = layer.getProgramIds();
-            if (!programIds) continue;
-
-            for (const programId of programIds) {
-                const params = layer.getDefaultProgramParams(programId, parameters.zoom, this._styleColorTheme.lut);
-                if (params) {
-                    painter.style = this;
-                    if (this.fog) {
-                        painter._fogVisible = true;
-                        params.overrideFog = true;
-                        painter.getOrCreateProgram(programId, params);
-                    }
-                    painter._fogVisible = false;
-                    params.overrideFog = false;
-                    painter.getOrCreateProgram(programId, params);
-
-                    if (this.stylesheet.terrain || (this.stylesheet.projection && this.stylesheet.projection.name === 'globe')) {
-                        params.overrideRtt = true;
-                        painter.getOrCreateProgram(programId, params);
-                    }
-                }
-            }
+    handleIdle() {
+        const painter = this.map.painter;
+        if (!painter) return;
+        painter.context.sweepPendingPrograms();
+        if (this._programPrecompiler) {
+            this._programPrecompiler.processQueue(painter, this);
         }
+    }
 
+    handleContextLost() {
+        if (this._programPrecompiler) {
+            this._programPrecompiler.reset();
+        }
     }
 
     /**
@@ -1569,9 +1998,23 @@ class Style extends Evented<MapEvents> {
 
         const brightness = this.calculateLightsBrightness();
         parameters.brightness = brightness || 0.0;
+
+        let renderParamsUpdated = false;
         if (brightness !== this._brightness) {
             this._brightness = brightness;
-            this.dispatcher.broadcast('setBrightness', brightness);
+            renderParamsUpdated = true;
+        }
+
+        if (parameters.worldview !== this._worldview) {
+            this._worldview = parameters.worldview;
+            renderParamsUpdated = true;
+        }
+
+        if (renderParamsUpdated) {
+            this.dispatcher.broadcast('upsertRenderParams', {
+                brightness: this._brightness!,
+                worldview: this._worldview
+            });
         }
 
         const changed = this._changes.isDirty();
@@ -1579,7 +2022,7 @@ class Style extends Evented<MapEvents> {
         if (this._changes.isDirty()) {
             const updatesByScope = this._changes.getLayerUpdatesByScope();
             for (const scope in updatesByScope) {
-                const {updatedIds, removedIds} = updatesByScope[scope];
+                const {updatedIds, removedIds} = updatesByScope[scope]!;
                 if (updatedIds || removedIds) {
                     this._updateWorkerLayers(scope, updatedIds, removedIds);
                     layersUpdated = true;
@@ -1618,19 +2061,75 @@ class Style extends Evented<MapEvents> {
             this._changes.reset();
         }
 
-        const sourcesUsedBefore: Record<string, any> = {};
+        const sourcesUsedBefore: Record<string, boolean> = {};
 
         for (const sourceId in this._mergedSourceCaches) {
-            const sourceCache = this._mergedSourceCaches[sourceId];
+            const sourceCache = this._mergedSourceCaches[sourceId]!;
             sourcesUsedBefore[sourceId] = sourceCache.used;
             sourceCache.used = false;
             sourceCache.tileCoverLift = 0.0;
         }
 
+        // Track effective max-source-zoom per fill-extrusion source cache
+        const feSourceMaxZooms: Record<string, number | null> = {};
+
         for (const layerId of this._mergedOrder) {
-            const layer = this._mergedLayers[layerId];
-            layer.recalculate(parameters, this._availableImages);
+            const layer = this._mergedLayers[layerId]!;
+            const prevPaint = layer.paint;
+            // Layers hidden with `visibility` keep stale values: anything that shows a layer again marks it dirty.
+            // Layers out of their zoom range catch up on the changes they depend on once they're back in range.
+            if ((layer.visibility !== 'none' || layer.hasTransition()) && (layer._dirty || !layer.isHidden(parameters.zoom))) {
+                layer.recalculate(parameters, this._availableImages);
+            }
+            // Paint-only changes don't relayout, so placement has to be invalidated explicitly.
+            if (prevPaint && prevPaint !== layer.paint && layer.isPlacementAffectedByPaintChanges(prevPaint)) {
+                this._setLabelPlacementStale();
+            }
             if (!layer.isHidden(parameters.zoom)) {
+
+                if (layer.mayUse('HD')) {
+                    // Preload HD on both threads so bucket transfers from worker succeed and
+                    // main can render without an extra await. Fire-and-forget: the tile-level
+                    // gate in WorkerTile.parse / vector_tile_source `done()` awaits the same
+                    // load promise for any tile that actually carries HD content.
+                    // Both load into the main thread's graph: `layer.prepare()` the worker-shared
+                    // chunk (bucket classes needed to deserialize transfers), `prepareHDMain()`
+                    // the main-only one — kept out of `prepare()` since importing hd_main from
+                    // style_layer.ts would drag that chunk into the worker bundle.
+                    // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                    layer.prepare();
+                    // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                    prepareHDMain();
+                }
+
+                if (layer.mayUse('Standard')) {
+                    // Same pattern as HD: preload both Standard chunks on the main thread
+                    // before the first tile carrying ModelBucket/Tiled3dModelBucket arrives.
+                    // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                    layer.prepare();
+                    // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                    prepareStandardMain();
+                }
+
+                if (layer.mayUse('Lite')) {
+                    // Lite is main-thread only (terrain rendering), so there's no worker-side
+                    // counterpart to `layer.prepare()` here. This covers elevated lines (e.g.
+                    // `line-elevation-reference: sea`/`ground`, or a non-zero `line-z-offset`
+                    // with no reference set) that call `painter.forceTerrainMode` at render
+                    // time even when the style has no `terrain` property. Without this, Lite
+                    // never loads, `_drapingLoaded` stays `undefined` (so `style.loaded()`
+                    // doesn't wait for it), and the first render silently skips elevation.
+                    this.checkCanvasFingerprintNoise();
+                    if (!this.disableElevatedTerrain) this._startLiteLoad();
+                }
+
+                if (layer.mayUse('RasterArray')) {
+                    // Main-thread only, like Lite: `raster-mask` on a raster layer of any source
+                    // type. Until the module loads, `drawRaster` skips the masked layer rather
+                    // than drawing it unmasked.
+                    this._startRasterArrayLoad();
+                }
+
                 const sourceCache = this.getLayerSourceCache(layer);
                 if (sourceCache) {
                     sourceCache.used = true;
@@ -1639,18 +2138,36 @@ class Style extends Evented<MapEvents> {
                 }
             }
 
-            if (!this._precompileDone && this._shouldPrecompile) {
-                if ('requestIdleCallback' in window) {
-                    requestIdleCallback(() => {
-                        this.precompilePrograms(layer, parameters);
-                    });
-                } else {
-                    this.precompilePrograms(layer, parameters);
+            // Mark HD road coverage source caches as used when any layer uses their source
+            if (layer.source) {
+                const coverageCache = this._mergedHdRoadCoverageSourceCaches[layer.sourceFqid!];
+                if (coverageCache && !coverageCache.used) {
+                    coverageCache.used = true;
                 }
             }
+
+            // Accumulate source-max-zoom for fill-extrusion layers
+            if (layer.type === 'fill-extrusion') {
+                const fqid = makeFQID(layer.source, layer.scope);
+                if (fqid in this._mergedFillExtrusionSourceCaches) {
+                    const maxSourceZoom = layer.layout && layer.layout.get('source-max-zoom');
+                    if (maxSourceZoom !== undefined && maxSourceZoom !== null) {
+                        const prev = feSourceMaxZooms[fqid];
+                        feSourceMaxZooms[fqid] = prev == null ? maxSourceZoom : Math.min(prev, maxSourceZoom);
+                    }
+                }
+            }
+
         }
-        if (this._shouldPrecompile) {
-            this._precompileDone = true;
+
+        if (this._programPrecompiler && this._programPrecompiler.needsBuild()) {
+            const layers = this._mergedOrder.map(id => this._mergedLayers[id]!);
+            this._programPrecompiler.buildQueue(layers, parameters, this);
+        }
+
+        // Apply accumulated source-max-zoom overrides
+        for (const fqid in this._mergedFillExtrusionSourceCaches) {
+            this._mergedFillExtrusionSourceCaches[fqid]!.setMaxzoomOverride(feSourceMaxZooms[fqid] ?? null);
         }
 
         if (this.terrain && layersUpdated) {
@@ -1658,11 +2175,18 @@ class Style extends Evented<MapEvents> {
             this.mergeLayers();
         }
 
+        const pendingImageProviders = this.imageManager.getPendingImageProviders();
+        for (const imageProvider of pendingImageProviders) {
+            imageProvider.sourceCache.used = true;
+        }
+
         for (const sourceId in sourcesUsedBefore) {
-            const sourceCache = this._mergedSourceCaches[sourceId];
+            const sourceCache = this._mergedSourceCaches[sourceId]!;
+            const source = sourceCache.getSource() as ISource;
+            // First frame this source is reachable, so start the deferred load of a lazy type.
+            if (sourceCache.used && source instanceof LazySource) source.startLoad();
             if (sourcesUsedBefore[sourceId] !== sourceCache.used) {
-                const source = sourceCache.getSource() as ISource;
-                source.fire(new Event('data', {sourceDataType: 'visibility', dataType:'source', sourceId: sourceCache.getSource().id}));
+                (source as ISource).fire(new Event('data', {sourceDataType: 'visibility', dataType: 'source', sourceId: source.id}));
             }
         }
 
@@ -1693,8 +2217,25 @@ class Style extends Evented<MapEvents> {
             this._markersNeedUpdate = false;
         }
 
+        this.imageManager.clearUpdatedImages(this.scope);
+
         if (changed) {
             this.fire(new Event('data', {dataType: 'style'}));
+        }
+    }
+
+    /**
+     * Resolves pending image requests from ImageProviders during the map render cycle.
+     * @private
+     */
+    updateImageProviders() {
+        const pendingImageProviders = this.imageManager.getPendingImageProviders();
+        for (const imageProvider of pendingImageProviders) {
+            const images = imageProvider.resolvePendingRequests();
+            const fragmentStyle = this.getFragmentStyle(imageProvider.scope);
+            assert(fragmentStyle, 'Fragment style not found for image provider');
+            if (!fragmentStyle) continue;
+            fragmentStyle.addImages(images);
         }
     }
 
@@ -1702,12 +2243,19 @@ class Style extends Evented<MapEvents> {
      * Apply any queued image changes.
      */
     _updateTilesForChangedImages() {
-        const updatedImages = this._changes.getUpdatedImages();
-        if (updatedImages.length) {
-            for (const name in this._sourceCaches) {
-                this._sourceCaches[name].reloadTilesForDependencies(['icons', 'patterns'], updatedImages);
-            }
-            this._changes.resetUpdatedImages();
+        const updatedImages: Record<string, StringifiedImageId[]> = {};
+
+        for (const name in this._mergedSourceCaches) {
+            const sourceCache = this._mergedSourceCaches[name];
+            const scope = sourceCache!.getSource().scope;
+            updatedImages[scope] = updatedImages[scope] || this._changes.getUpdatedImages(scope);
+            if (updatedImages[scope].length === 0) continue;
+
+            this._mergedSourceCaches[name]!.reloadTilesForDependencies(['icons', 'patterns'], updatedImages[scope]);
+        }
+
+        for (const scope in updatedImages) {
+            this._changes.resetUpdatedImages(scope);
         }
     }
 
@@ -1741,26 +2289,33 @@ class Style extends Evented<MapEvents> {
         nextState = clone(nextState);
         nextState.layers = deref(nextState.layers);
 
-        const changes = diffStyles(this.serialize(), nextState)
-            .filter(op => !(op.command in ignoredDiffOperations));
+        // `DebugModule.diffStyles` should be preloaded by `_diffStyle` before this runs
+        // otherwise throw so `_diffStyle`'s try/catch falls back to full restyle
+        if (!DebugModule.diffStyles) {
+            throw new Error('Debug module not loaded; cannot diff style.');
+        }
+        const changes = DebugModule.diffStyles(this.serialize(), nextState)
+            .filter(op => !ignoredDiffOperations.has(op.command));
 
         if (changes.length === 0) {
             return false;
         }
 
-        const unimplementedOps = changes.filter(op => !(op.command in supportedDiffOperations));
+        const unimplementedOps = changes.filter(op => !supportedDiffOperations.has(op.command));
         if (unimplementedOps.length > 0) {
             throw new Error(`Unimplemented: ${unimplementedOps.map(op => op.command).join(', ')}.`);
         }
 
-        const changesPromises = [];
+        const changesPromises: unknown[] = [];
 
         changes.forEach((op) => {
-            changesPromises.push((this as any)[op.command].apply(this, op.args));
+            changesPromises.push((this as this & Record<string, (...args: unknown[]) => unknown>)[op.command]!(...op.args));
         });
 
         if (onFinish) {
-            Promise.all(changesPromises).then(onFinish);
+            Promise.all(changesPromises)
+                .then(onFinish)
+                .catch(onFinish);
         }
 
         this.stylesheet = nextState;
@@ -1775,77 +2330,133 @@ class Style extends Evented<MapEvents> {
         return true;
     }
 
-    addImage(id: string, image: StyleImage): this {
-        if (this.getImage(id)) {
-            return this.fire(new ErrorEvent(new Error('An image with this name already exists.')));
+    /**
+     * Broadcast the current set of available images to the Workers.
+     * Note that this is a scoped method, so it will only update the images for the given scope.
+     */
+    _updateWorkerImages(isSpriteLoaded = false) {
+        this._availableImages = this.imageManager.listImages(this.scope);
+        const params: WorkerInbox['setImages']['params'] = {scope: this.scope, images: this._availableImages};
+
+        if (isSpriteLoaded) {
+            params.isSpriteLoaded = true;
         }
-        this.imageManager.addImage(id, this.scope, image);
-        this._afterImageUpdated(id);
+
+        this.dispatcher.broadcast('setImages', params);
+    }
+
+    _updateWorkerModels() {
+        this._availableModels = this.modelManager.getModelURIs(this.scope);
+        const params = {scope: this.scope, models: this._availableModels};
+        this.dispatcher.broadcast('setModels', params);
+    }
+
+    /**
+     * Add a set of images to the style.
+     * @fires Map.event:data Fires `data` with `{dataType: 'style'}` to indicate that the set of available images has changed.
+     * @returns {Style}
+     */
+    addImages(images: StyleImageMap<ImageId>, isSpriteLoaded?: boolean): this {
+        if (images.size === 0) {
+            if (isSpriteLoaded) {
+                this.dispatcher.broadcast('spriteLoaded', {scope: this.scope});
+            }
+            return this;
+        }
+        for (const [id, image] of images.entries()) {
+            if (this.getImage(id)) {
+                return this.fire(new ErrorEvent(new Error(`An image with the name "${id.name}" already exists.`)));
+            }
+            this.imageManager.addImage(id, this.scope, image);
+            this._changes.updateImage(id, this.scope);
+        }
+
+        this._updateWorkerImages(isSpriteLoaded);
+        this.fire(new Event('data', {dataType: 'style'}));
         return this;
     }
 
-    updateImage(id: string, image: StyleImage, performSymbolLayout = false) {
+    addImage(id: ImageId, image: StyleImage): this {
+        if (this.getImage(id)) {
+            return this.fire(new ErrorEvent(new Error(`An image with the name "${id.name}" already exists.`)));
+        }
+        this.imageManager.addImage(id, this.scope, image);
+        this._changes.updateImage(id, this.scope);
+        this._updateWorkerImages();
+        this.fire(new Event('data', {dataType: 'style'}));
+        return this;
+    }
+
+    updateImage(id: ImageId, image: StyleImage, performSymbolLayout = false) {
         this.imageManager.updateImage(id, this.scope, image);
         if (performSymbolLayout) {
-            this._afterImageUpdated(id);
+            this._changes.updateImage(id, this.scope);
+            this._updateWorkerImages();
+            this.fire(new Event('data', {dataType: 'style'}));
         }
     }
 
-    getImage(id: string): StyleImage | null | undefined {
+    getImage(id: ImageId): StyleImage | null | undefined {
         return this.imageManager.getImage(id, this.scope);
     }
 
-    removeImage(id: string): this {
+    removeImage(id: ImageId): this {
         if (!this.getImage(id)) {
             return this.fire(new ErrorEvent(new Error('No image with this name exists.')));
         }
         this.imageManager.removeImage(id, this.scope);
-        this._afterImageUpdated(id);
+        this._changes.updateImage(id, this.scope);
+        this._updateWorkerImages();
+        this.fire(new Event('data', {dataType: 'style'}));
         return this;
     }
 
-    _afterImageUpdated(id: string) {
-        this._availableImages = this.imageManager.listImages(this.scope);
-        this._changes.updateImage(id);
-        this.dispatcher.broadcast('setImages', {
-            scope: this.scope,
-            images: this._availableImages
-        });
-        this.fire(new Event('data', {dataType: 'style'}));
-    }
-
-    listImages(): Array<string> {
+    listImages(): ImageId[] {
         this._checkLoaded();
         return this._availableImages.slice();
+    }
+
+    getActualScope() {
+        return this._importedAsBasemap ? "basemap" : this.scope;
+    }
+
+    addModelURLs(models: ModelsSpecification): this {
+        this.modelManager.addModelURLs(models, this.getActualScope());
+        this._updateWorkerModels();
+        this.fire(new Event('data', {dataType: 'style'}));
+        return this;
     }
 
     addModel(id: string, url: string, options: StyleSetterOptions = {}): this {
         this._checkLoaded();
         if (this._validate(validateModel, `models.${id}`, url, null, options)) return this;
 
-        this.modelManager.addModel(id, url, this.scope);
-        this._changes.setDirty();
+        this.modelManager.addModel(id, url, this.getActualScope());
+        this.fire(new Event('data', {dataType: 'style'}));
         return this;
     }
 
     hasModel(id: string): boolean {
-        return this.modelManager.hasModel(id, this.scope);
+        return this.modelManager.hasModel(id, this.getActualScope());
     }
 
     removeModel(id: string): this {
         if (!this.hasModel(id)) {
             return this.fire(new ErrorEvent(new Error('No model with this ID exists.')));
         }
-        this.modelManager.removeModel(id, this.scope);
+        const keepModelURI = false;
+        const forceRemoval = true;
+        this.modelManager.removeModel(id, this.getActualScope(), keepModelURI, forceRemoval);
+        this.fire(new Event('data', {dataType: 'style'}));
         return this;
     }
 
     listModels(): Array<string> {
         this._checkLoaded();
-        return this.modelManager.listModels(this.scope);
+        return this.modelManager.listModels(this.getActualScope());
     }
 
-    addSource(id: string, source: SourceSpecification & {collectResourceTiming?: boolean}, options: StyleSetterOptions = {}): void {
+    addSource(id: string, source: (SourceSpecification | CanvasSourceSpecification | CustomSourceInterface<unknown>) & {collectResourceTiming?: boolean}, options: StyleSetterOptions = {}): void {
         this._checkLoaded();
 
         if (this.getOwnSource(id) !== undefined) {
@@ -1857,34 +2468,85 @@ class Style extends Evented<MapEvents> {
         }
 
         const builtIns = ['vector', 'raster', 'geojson', 'video', 'image'];
-        const shouldValidate = builtIns.indexOf(source.type) >= 0;
+        const shouldValidate = builtIns.includes(source.type);
         if (shouldValidate && this._validate(validateSource, `sources.${id}`, source, null, options)) return;
 
         if (this.map && this.map._collectResourceTiming) source.collectResourceTiming = true;
-        const sourceInstance = createSource(id, source, this.dispatcher, this);
+
+        // A source type whose class lives in a lazily-loaded module (e.g. `model`,
+        // `batched-model` in the Standard module). To keep `addSource` synchronous, add a
+        // placeholder source now and upgrade it in place once the module resolves.
+        const placeholder = isLazySourceType(source.type) && !getSourceType(source.type) ?
+            createLazySource(id, source as SourceSpecification, this.dispatcher, this as unknown as Evented) : undefined;
+        const sourceInstance: Source = placeholder ?
+            placeholder as unknown as Source :
+            createSource(id, source, this.dispatcher, this as unknown as Evented);
         sourceInstance.scope = this.scope;
 
-        sourceInstance.setEventedParent(this, () => ({
-            isSourceLoaded: this._isSourceCacheLoaded(sourceInstance.id),
-            source: sourceInstance.serialize(),
-            sourceId: sourceInstance.id
-        }));
+        const setSourceEventedParent = (src: Source) => {
+            src.setEventedParent(this, () => ({
+                isSourceLoaded: this._isSourceCacheLoaded(src.id),
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+                source: src.serialize(),
+                sourceId: src.id
+            }));
+        };
+        setSourceEventedParent(sourceInstance);
 
-        const addSourceCache = (onlySymbols: boolean) => {
-            const sourceCacheId = (onlySymbols ? 'symbol:' : 'other:') + sourceInstance.id;
+        const addSourceCache = (renderSourceType?: RenderSourceType) => {
+            const prefix = renderSourceType === RenderSourceType.Symbol ? 'symbol:' :
+                renderSourceType === RenderSourceType.FillExtrusion ? 'fill-extrusion:' : 'other:';
+            const sourceCacheId = prefix + sourceInstance.id;
             const sourceCacheFQID = makeFQID(sourceCacheId, this.scope);
-            const sourceCache = this._sourceCaches[sourceCacheId] = new SourceCache(sourceCacheFQID, sourceInstance, onlySymbols);
-            (onlySymbols ? this._symbolSourceCaches : this._otherSourceCaches)[sourceInstance.id] = sourceCache;
+            const sourceCache = this._sourceCaches[sourceCacheId] = new SourceCache(sourceCacheFQID, sourceInstance, renderSourceType);
+            if (renderSourceType === RenderSourceType.Symbol) {
+                this._symbolSourceCaches[sourceInstance.id] = sourceCache;
+            } else if (renderSourceType === RenderSourceType.FillExtrusion) {
+                this._fillExtrusionSourceCaches[sourceInstance.id] = sourceCache;
+            } else {
+                this._otherSourceCaches[sourceInstance.id] = sourceCache;
+            }
             sourceCache.onAdd(this.map);
         };
 
-        addSourceCache(false);
+        addSourceCache(RenderSourceType.Other);
         if (source.type === 'vector' || source.type === 'geojson') {
-            addSourceCache(true);
+            addSourceCache(RenderSourceType.Symbol);
+            if (source.type === 'vector') {
+                addSourceCache(RenderSourceType.FillExtrusion);
+            }
         }
 
         if (sourceInstance.onAdd)
             sourceInstance.onAdd(this.map);
+
+        if (placeholder) {
+            // Lazy types have no `symbol:`/`fill-extrusion:` caches, so a single `other:`
+            // SourceCache backs the placeholder. The load is deferred until the source is actually
+            // used, because a style may declare a lazy-typed source nothing references (Standard's
+            // `mapbox-landmarks` raster-array is only reachable through an iconset behind a
+            // default-off config) and its chunk would add a serial round trip to every load.
+            placeholder._loader = () => {
+                // eslint-disable-next-line @typescript-eslint/no-floating-promises
+                ensureSourceType(source.type).then(() => {
+                    const SourceType = getSourceType(source.type);
+                    const sourceCache = this._otherSourceCaches[id];
+                    // The source may have been removed or replaced during the async gap — bail
+                    // unless the cache still holds this placeholder.
+                    if (!sourceCache || sourceCache.getSource() !== sourceInstance) return;
+                    if (!SourceType) {
+                        this.fire(new ErrorEvent(new Error(`Could not load module for source type "${source.type}".`)));
+                        return;
+                    }
+                    const realSource = createSource(id, placeholder._options, this.dispatcher, this as unknown as Evented);
+                    realSource.scope = this.scope;
+                    setSourceEventedParent(realSource);
+                    sourceCache.setSource(realSource as ISource);
+                    if (realSource.onAdd) realSource.onAdd(this.map);
+                    this._changes.setDirty();
+                });
+            };
+        }
 
         // Avoid triggering redundant style update after adding initial sources.
         if (!options.isInitialLoad) {
@@ -1906,13 +2568,20 @@ class Style extends Evented<MapEvents> {
         if (!source) {
             throw new Error('There is no source with this ID');
         }
+
         for (const layerId in this._layers) {
-            if (this._layers[layerId].source === id) {
+            if (this._layers[layerId]!.source === id) {
                 return this.fire(new ErrorEvent(new Error(`Source "${id}" cannot be removed while layer "${layerId}" is using it.`)));
             }
         }
+
         if (this.terrain && this.terrain.scope === this.scope && this.terrain.get().source === id) {
             return this.fire(new ErrorEvent(new Error(`Source "${id}" cannot be removed while terrain is using it.`)));
+        }
+
+        if (this.stylesheet.iconsets) {
+            const iconset = Object.entries(this.stylesheet.iconsets).find(([_, iconset]) => (iconset.type === 'source' ? iconset.source === id : false));
+            if (iconset) return this.fire(new ErrorEvent(new Error(`Source "${id}" cannot be removed while iconset "${iconset[0]}" is using it.`)));
         }
 
         const sourceCaches = this.getOwnSourceCaches(id);
@@ -1920,17 +2589,23 @@ class Style extends Evented<MapEvents> {
             const id = getNameFromFQID(sourceCache.id);
             delete this._sourceCaches[id];
             this._changes.discardSourceCacheUpdate(sourceCache.id);
-            sourceCache.fire(new Event('data', {sourceDataType: 'metadata', dataType:'source', sourceId: sourceCache.getSource().id}));
+            sourceCache.fire(new Event('data', {sourceDataType: 'metadata', dataType: 'source', sourceId: sourceCache.getSource().id}));
             sourceCache.setEventedParent(null);
             sourceCache.clearTiles();
         }
         delete this._otherSourceCaches[id];
         delete this._symbolSourceCaches[id];
+        delete this._fillExtrusionSourceCaches[id];
+        if (this._hdCoverage) delete this._hdCoverage.coverageSourceCaches[id];
         this.mergeSources();
 
         source.setEventedParent(null);
         if (source.onRemove)
             source.onRemove(this.map);
+
+        // Tiles are spread across all workers, so every worker may hold an instance.
+        this.dispatcher.broadcast('removeSource', {type: source.type, source: id, scope: source.scope});
+
         this._changes.setDirty();
         return this;
     }
@@ -1944,7 +2619,7 @@ class Style extends Evented<MapEvents> {
         this._checkLoaded();
 
         assert(this.getOwnSource(id) !== undefined, 'There is no source with this ID');
-        const geojsonSource: GeoJSONSource = this.getOwnSource(id);
+        const geojsonSource: GeoJSONSource = this.getOwnSource(id)!;
         assert(geojsonSource.type === 'geojson');
 
         geojsonSource.setData(data);
@@ -1961,23 +2636,11 @@ class Style extends Evented<MapEvents> {
         return sourceCache && sourceCache.getSource();
     }
 
-    getOwnSources(): Source[] {
-        const sources = [];
-        for (const id in this._otherSourceCaches) {
-            const sourceCache = this.getOwnSourceCache(id);
-            if (sourceCache) sources.push(sourceCache.getSource());
-        }
-
-        return sources;
-    }
-
     areTilesLoaded(): boolean {
         const sources = this._mergedSourceCaches;
         for (const id in sources) {
             const source = sources[id];
-            const tiles = source._tiles;
-            for (const t in tiles) {
-                const tile = tiles[t];
+            for (const tile of source!._tiles.values()) {
                 if (!(tile.state === 'loaded' || tile.state === 'errored')) return false;
             }
         }
@@ -1986,6 +2649,10 @@ class Style extends Evented<MapEvents> {
 
     setLights(lights?: Array<LightsSpecification> | null) {
         this._checkLoaded();
+
+        // Lights affect both `enable3dLights()` (LIGHTING_3D_MODE static gate) and shadows (RENDER_SHADOWS axis).
+        // Reset precompile so the next update rebuilds with fresh axes regardless of the path below.
+        if (this._programPrecompiler) this._programPrecompiler.reset();
 
         if (!lights) {
             delete this.ambientLight;
@@ -1996,7 +2663,6 @@ class Style extends Evented<MapEvents> {
         const transitionParameters = this._getTransitionParameters();
 
         for (const light of lights) {
-            // @ts-expect-error - TS2554 - Expected 4-5 arguments, but got 3.
             if (this._validate(validateLights, 'lights', light)) {
                 return;
             }
@@ -2025,7 +2691,8 @@ class Style extends Evented<MapEvents> {
             }
         }
 
-        const evaluationParameters = new EvaluationParameters(this.z || 0, transitionParameters);
+        const evaluationParametersOptions = Object.assign(transitionParameters, {worldview: this.map.getWorldview()!});
+        const evaluationParameters = new EvaluationParameters(this.z || 0, evaluationParametersOptions);
 
         if (this.ambientLight) {
             this.ambientLight.recalculate(evaluationParameters);
@@ -2036,7 +2703,7 @@ class Style extends Evented<MapEvents> {
         }
 
         this._brightness = this.calculateLightsBrightness();
-        this.dispatcher.broadcast('setBrightness', this._brightness);
+        this.dispatcher.broadcast('upsertRenderParams', {brightness: this._brightness!});
     }
 
     calculateLightsBrightness(): number | null | undefined {
@@ -2055,7 +2722,7 @@ class Style extends Evented<MapEvents> {
             return 0.2126 * r + 0.7152 * g + 0.0722 * b;
         };
 
-        const directionalColor = directional.properties.get('color').toRenderColor(null).toArray01();
+        const directionalColor = directional.properties.get('color').toNonPremultipliedRenderColor(null).toArray01();
         const directionalIntensity = directional.properties.get('intensity');
         const direction = directional.properties.get('direction');
 
@@ -2064,7 +2731,7 @@ class Style extends Evented<MapEvents> {
 
         const directionalBrightness = relativeLuminance(directionalColor) * directionalIntensity * polarIntensity;
 
-        const ambientColor = ambient.properties.get('color').toRenderColor(null).toArray01();
+        const ambientColor = ambient.properties.get('color').toNonPremultipliedRenderColor(null).toArray01();
         const ambientIntensity = ambient.properties.get('intensity');
 
         const ambientBrightness = relativeLuminance(ambientColor) * ambientIntensity;
@@ -2082,7 +2749,7 @@ class Style extends Evented<MapEvents> {
 
     getLights(): Array<LightsSpecification> | null | undefined {
         if (!this.enable3dLights()) return null;
-        const lights = [];
+        const lights: LightsSpecification[] = [];
         if (this.directionalLight) {
             lights.push(this.directionalLight.get());
         }
@@ -2097,16 +2764,17 @@ class Style extends Evented<MapEvents> {
     }
 
     /**
-     * Returns the fragment style associated with the provided fragmentId.
+     * Returns nested fragment style associated with the provided fragmentId.
      * If no fragmentId is provided, returns itself.
      */
     getFragmentStyle(fragmentId?: string): Style | undefined {
-        if (!fragmentId) return this;
+        if (fragmentId == null || (fragmentId === '' && this.isRootStyle())) return this;
 
         if (isFQID(fragmentId)) {
-            const scope = getScopeFromFQID(fragmentId);
+            const scope = getInnerScopeFromFQID(fragmentId);
             const fragment = this.fragments.find(({id}) => id === scope);
-            if (!fragment) throw new Error(`Style import '${fragmentId}' not found`);
+            assert(fragment, `Fragment with id ${scope} not found in the style.`);
+            if (!fragment) return undefined;
             const name = getNameFromFQID(fragmentId);
             return fragment.style.getFragmentStyle(name);
         } else {
@@ -2118,21 +2786,21 @@ class Style extends Evented<MapEvents> {
     setFeaturesetSelectors(featuresets?: FeaturesetsSpecification) {
         if (!featuresets) return;
 
-        const sourceInfoMap: { [sourceInfo: string]: string } = {};
         // Helper to create consistent keys
         const createKey = (sourceId: string, sourcelayerId: string = '') => `${sourceId}::${sourcelayerId}`;
 
         this._featuresetSelectors = {};
         for (const featuresetId in featuresets) {
+            const sourceInfoMap: {[sourceInfo: string]: string} = {};
             const featuresetSelectors: FeaturesetSelector[] = this._featuresetSelectors[featuresetId] = [];
-            for (const selector of featuresets[featuresetId].selectors) {
+            for (const selector of featuresets[featuresetId]!.selectors!) {
                 if (selector.featureNamespace) {
                     const layer = this.getOwnLayer(selector.layer);
                     if (!layer) {
                         warnOnce(`Layer is undefined for selector: ${selector.layer}`);
                         continue;
                     }
-                    const sourceKey = createKey(layer.source, layer.sourceLayer);
+                    const sourceKey = createKey(layer.source, layer.sourceLayer!);
                     // Based on spec, "If the underlying source is the same for multiple selectors within a featureset, the same featureNamespace should be used across those selectors."
                     if (sourceKey in sourceInfoMap && sourceInfoMap[sourceKey] !== selector.featureNamespace)  {
                         warnOnce(`"featureNamespace ${selector.featureNamespace} of featureset ${featuresetId}'s selector is not associated to the same source, skip this selector`);
@@ -2140,7 +2808,7 @@ class Style extends Evented<MapEvents> {
                     }
                     sourceInfoMap[sourceKey] = selector.featureNamespace;
                 }
-                let properties;
+                let properties: Record<string, StyleExpression> | undefined;
                 if (selector.properties) {
                     for (const name in selector.properties) {
                         const expression = createExpression(selector.properties[name]);
@@ -2151,7 +2819,7 @@ class Style extends Evented<MapEvents> {
                     }
                 }
 
-                featuresetSelectors.push({layerId: selector.layer, namespace: selector.featureNamespace, properties, uniqueFeatureID: selector._uniqueFeatureID});
+                featuresetSelectors.push({layerId: selector.layer, namespace: selector.featureNamespace, properties, uniqueFeatureID: selector._uniqueFeatureID!});
             }
         }
     }
@@ -2176,20 +2844,19 @@ class Style extends Evented<MapEvents> {
      * Returns the layers associated with a featureset in the style fragment.
      * If no fragmentId is provided, returns the layers associated with own featuresets.
      */
-    getFeaturesetLayers(featuresetId: string, fragmentId?: string): Array<StyleLayer> {
+    getFeaturesetLayers(featuresetId: string, fragmentId?: string): TypedStyleLayer[] {
         const style = this.getFragmentStyle(fragmentId);
-        const featuresets = style.stylesheet.featuresets;
+        const featuresets = style!.stylesheet.featuresets;
         if (!featuresets || !featuresets[featuresetId]) {
             this.fire(new ErrorEvent(new Error(`The featureset '${featuresetId}' does not exist in the map's style and cannot be queried.`)));
             return [];
         }
 
-        const layers = [];
-        for (const selector of featuresets[featuresetId].selectors) {
-            const layer = style.getOwnLayer(selector.layer);
+        const layers: TypedStyleLayer[] = [];
+        for (const selector of featuresets[featuresetId].selectors!) {
+            const layer = style!.getOwnLayer(selector.layer);
             if (layer) layers.push(layer);
         }
-
         return layers;
     }
 
@@ -2202,14 +2869,33 @@ class Style extends Evented<MapEvents> {
         return expression ? expression.serialize() : null;
     }
 
+    isIndoorEnabled(): boolean {
+        return this._indoorEnabled;
+    }
+
+    getIndoorSourceLayers(sourceId: string, scope: string): Set<string> | null {
+        const fqid = makeFQID(sourceId, scope);
+        return this._mergedIndoor[fqid]!;
+    }
+
+    setIndoorData(mapId: undefined, params: MainInbox['setIndoorData']['params']) {
+        if (this.indoorManager) this.indoorManager.setIndoorData(params);
+    }
+
+    updateIndoorDependentLayers() {
+        this._updateLayers(this._dependentLayerIds((deps) => deps.isIndoorDependent));
+        this.map._styleDirty = true;
+        this.map.triggerRepaint();
+    }
+
     setConfigProperty(fragmentId: string, key: string, value: unknown) {
         const fragmentStyle = this.getFragmentStyle(fragmentId);
         if (!fragmentStyle) return;
 
-        const schema = fragmentStyle.stylesheet.indoor ? expandSchemaWithIndoor(fragmentStyle.stylesheet.schema) : fragmentStyle.stylesheet.schema;
+        const schema = fragmentStyle.stylesheet.schema;
         if (!schema || !schema[key]) return;
 
-        const expressionParsed = createExpression(value);
+        const expressionParsed = createConfigExpression(value, schema[key]);
         if (expressionParsed.result !== 'success') {
             emitValidationErrors(this, expressionParsed.value);
             return;
@@ -2221,9 +2907,9 @@ class Style extends Evented<MapEvents> {
         const expressions = fragmentStyle.options.get(fqid);
         if (!expressions) return;
 
-        let defaultExpression;
+        let defaultExpression: StyleExpression['expression'] | undefined;
         const {minValue, maxValue, stepValue, type, values} = schema[key];
-        const defaultExpressionParsed = createExpression(schema[key].default);
+        const defaultExpressionParsed = createConfigExpression(schema[key].default, schema[key]);
         if (defaultExpressionParsed.result === 'success') {
             defaultExpression = defaultExpressionParsed.value.expression;
         }
@@ -2233,11 +2919,9 @@ class Style extends Evented<MapEvents> {
             return;
         }
 
-        this.options.set(fqid, Object.assign({}, expressions, {
-            value: expression,
+        this.options.set(fqid, {...expressions, value: expression,
             default: defaultExpression,
-            minValue, maxValue, stepValue, type, values
-        }));
+            minValue, maxValue, stepValue, type, values});
 
         this.updateConfigDependencies(key);
     }
@@ -2249,7 +2933,7 @@ class Style extends Evented<MapEvents> {
         const schema = fragmentStyle.stylesheet.schema;
         if (!schema) return null;
 
-        const config: Record<string, any> = {};
+        const config: ConfigSpecification = {};
         for (const key in schema) {
             const fqid = makeFQID(key, fragmentStyle.scope);
             const expressions = fragmentStyle.options.get(fqid);
@@ -2288,6 +2972,7 @@ class Style extends Evented<MapEvents> {
 
     updateConfig(config?: ConfigSpecification | null, schema?: SchemaSpecification | null) {
         this._config = config;
+        this._hasCameraDependentConfig = undefined;
 
         if (!config && !schema) return;
 
@@ -2297,23 +2982,23 @@ class Style extends Evented<MapEvents> {
         }
 
         for (const id in schema) {
-            let defaultExpression;
-            let configExpression;
+            let defaultExpression: StyleExpression['expression'] | undefined;
+            let configExpression: StyleExpression['expression'] | undefined;
 
-            const expression = schema[id].default;
-            const expressionParsed = createExpression(expression);
+            const expression = schema[id]!.default;
+            const expressionParsed = createConfigExpression(expression, schema[id]);
             if (expressionParsed.result === 'success') {
                 defaultExpression = expressionParsed.value.expression;
             }
 
             if (config && config[id] !== undefined) {
-                const expressionParsed = createExpression(config[id]);
+                const expressionParsed = createConfigExpression(config[id], schema[id]);
                 if (expressionParsed.result === 'success') {
                     configExpression = expressionParsed.value.expression;
                 }
             }
 
-            const {minValue, maxValue, stepValue, type, values} = schema[id];
+            const {minValue, maxValue, stepValue, type, values} = schema[id]!;
 
             if (defaultExpression) {
                 const fqid = makeFQID(id, this.scope);
@@ -2328,38 +3013,92 @@ class Style extends Evented<MapEvents> {
         }
     }
 
-    updateConfigDependencies(configKey?: string) {
-        for (const id of this._configDependentLayers) {
+    _updateLayers(layerIds: Iterable<string>) {
+        for (const id of layerIds) {
             const layer = this.getLayer(id);
             if (layer) {
-                if (configKey && !layer.configDependencies.has(configKey)) {
-                    continue;
-                }
-
                 layer.possiblyEvaluateVisibility();
+                layer._dirty = true;
                 this._updateLayer(layer);
+                this._changes.setDirty();
             }
         }
+    }
+
+    _dependentLayerIds(predicate: (deps: LayerExpressionDependencies) => boolean): Array<string> {
+        const ids: Array<string> = [];
+        for (const [id, deps] of this._layerExpressionDependencies) {
+            if (predicate(deps)) ids.push(id);
+        }
+        return ids;
+    }
+
+    // Refreshes lights/fog/snow/rain against the current `this.options` config
+    // snapshot. Each of those classes takes its own defensive copy of the
+    // config map, so this must be called whenever `this.options` changes
+    // for their config-driven properties (including data-driven transitions)
+    // to pick up the new values. `mode: 'reset'` (see call sites) uses each
+    // object's `resetConfig` instead of `updateConfig`, which additionally
+    // skips any transition and snaps straight to the new value.
+    _updateEnvConfig(mode: 'update' | 'reset' = 'update') {
+        const method = mode === 'reset' ? 'resetConfig' : 'updateConfig';
 
         if (this.ambientLight) {
-            this.ambientLight.updateConfig(this.options);
+            this.ambientLight[method](this.options);
         }
 
         if (this.directionalLight) {
-            this.directionalLight.updateConfig(this.options);
+            this.directionalLight[method](this.options);
         }
 
         if (this.fog) {
-            this.fog.updateConfig(this.options);
+            this.fog[method](this.options);
         }
 
         if (this.snow) {
-            this.snow.updateConfig(this.options);
+            this.snow[method](this.options);
         }
 
         if (this.rain) {
-            this.rain.updateConfig(this.options);
+            this.rain[method](this.options);
         }
+    }
+
+    // Whether any config option depends on zoom or pitch, so a pitch-only camera change must re-evaluate the style
+    hasCameraDependentConfig(): boolean {
+        if (this._hasCameraDependentConfig === undefined) {
+            const {Zoom, ConfigZoom} = GlobalDependency;
+            this._hasCameraDependentConfig = false;
+            for (const fqid of this.options.keys()) {
+                if (getConfigGlobalDependencies(this.options, fqid, getOuterScopeFromFQID(fqid)) & (Zoom | ConfigZoom)) {
+                    this._hasCameraDependentConfig = true;
+                    break;
+                }
+            }
+        }
+        return this._hasCameraDependentConfig;
+    }
+
+    updateConfigDependencies(configKey?: string) {
+        this._hasCameraDependentConfig = undefined;
+        // Values are parsed against the options of that time, so a changed option that now depends on zoom, pitch
+        // or light adds those dependencies to the values that read it, for re-evaluation on camera or light changes
+        const {Zoom, Light, ConfigZoom, ConfigLight} = GlobalDependency;
+        for (const fqid of this.options.keys()) {
+            const key = getNameFromFQID(fqid);
+            if (configKey !== undefined && key !== configKey) continue;
+            const global = getConfigGlobalDependencies(this.options, fqid, getOuterScopeFromFQID(fqid));
+            const deps = (global & (Zoom | ConfigZoom) ? ZOOM_DEPENDENCY : 0) | (global & (Light | ConfigLight) ? LIGHT_DEPENDENCY : 0);
+            if (!deps) continue;
+            for (const id of this._dependentLayerIds((d) => d.hasConfigDependency(key))) {
+                const layer = this.getLayer(id);
+                if (layer) layer.addConfigDeps(key, deps);
+            }
+        }
+
+        this._updateLayers(this._dependentLayerIds((deps) => deps.hasConfigDependency(configKey)));
+
+        this._updateEnvConfig();
 
         this.forEachFragmentStyle((style: Style) => {
             const colorTheme = style._styleColorTheme.colorThemeOverride ? style._styleColorTheme.colorThemeOverride : style._styleColorTheme.colorTheme;
@@ -2370,6 +3109,9 @@ class Style extends Evented<MapEvents> {
                 }
             }
         });
+
+        // Config may have flipped the indoor layers' visibility (e.g. `showIndoor`).
+        this._updateIndoorEnabled();
 
         this._changes.setDirty();
     }
@@ -2392,7 +3134,7 @@ class Style extends Evented<MapEvents> {
             return;
         }
 
-        let layer;
+        let layer: TypedStyleLayer;
         if (layerObject.type === 'custom') {
             if (emitValidationErrors(this, validateCustomStyleLayer(layerObject))) return;
             layer = createStyleLayer(layerObject, this.scope, this._styleColorTheme.lut, this.options);
@@ -2400,7 +3142,7 @@ class Style extends Evented<MapEvents> {
             if (typeof layerObject.source === 'object') {
                 this.addSource(id, layerObject.source);
                 layerObject = clone(layerObject);
-                layerObject = (extend(layerObject, {source: id}));
+                layerObject = (Object.assign(layerObject, {source: id}));
             }
 
             // this layer is not in the style.layers array, so we pass an impossible array index
@@ -2413,7 +3155,7 @@ class Style extends Evented<MapEvents> {
             layer.setEventedParent(this, {layer: {id}});
         }
 
-        if (layer.configDependencies.size !== 0) this._configDependentLayers.add(layer.fqid);
+        this._layerExpressionDependencies.set(layer.fqid, new LayerExpressionDependencies(layer));
 
         let index = this._order.length;
         if (before) {
@@ -2427,13 +3169,12 @@ class Style extends Evented<MapEvents> {
             // or it has the same slot as the 'before' layer,
             // then we can insert the new layer before the existing one.
             const beforeLayer = this._layers[before];
-            if (layer.slot === beforeLayer.slot) index = beforeIndex;
+            if (!layer.slot || layer.slot === beforeLayer!.slot) index = beforeIndex;
             else warnOnce(`Layer with id "${before}" has a different slot. Layers can only be rearranged within the same slot.`);
         }
 
         this._order.splice(index, 0, id);
-        this._layerOrderChanged = true;
-
+        this._handleLayerOrderChange();
         this._layers[id] = layer;
 
         const sourceCache = this.getOwnLayerSourceCache(layer);
@@ -2469,7 +3210,6 @@ class Style extends Evented<MapEvents> {
         }
 
         layer.scope = this.scope;
-
         this.mergeLayers();
     }
 
@@ -2504,14 +3244,14 @@ class Style extends Evented<MapEvents> {
             // or it has the same slot as the 'before' layer,
             // then we can insert the new layer before the existing one.
             const beforeLayer = this._layers[before];
-            if (layer.slot === beforeLayer.slot) newIndex = beforeIndex;
+            if (!layer.slot || layer.slot === beforeLayer!.slot) newIndex = beforeIndex;
             else warnOnce(`Layer with id "${before}" has a different slot. Layers can only be rearranged within the same slot.`);
         }
 
         this._order.splice(newIndex, 0, id);
 
         this._changes.setDirty();
-        this._layerOrderChanged = true;
+        this._handleLayerOrderChange();
 
         this.mergeLayers();
     }
@@ -2538,9 +3278,9 @@ class Style extends Evented<MapEvents> {
         delete this._layers[id];
 
         this._changes.setDirty();
-        this._layerOrderChanged = true;
+        this._handleLayerOrderChange();
 
-        this._configDependentLayers.delete(layer.fqid);
+        this._layerExpressionDependencies.delete(layer.fqid);
         this._changes.removeLayer(layer);
 
         const sourceCache = this.getOwnLayerSourceCache(layer);
@@ -2548,7 +3288,7 @@ class Style extends Evented<MapEvents> {
         if (sourceCache && sourceCache.castsShadows) {
             let shadowCastersLeft = false;
             for (const key in this._layers) {
-                if (this._layers[key].source === layer.source && this._layers[key].canCastShadows()) {
+                if (this._layers[key]!.source === layer.source && this._layers[key]!.canCastShadows()) {
                     shadowCastersLeft = true;
                     break;
                 }
@@ -2568,9 +3308,9 @@ class Style extends Evented<MapEvents> {
      * Return the style layer object with the given `id`.
      *
      * @param {string} id ID of the desired layer.
-     * @returns {?StyleLayer} A layer, if one with the given `id` exists.
+     * @returns {TypedStyleLayer} A layer, if one with the given `id` exists.
      */
-    getOwnLayer<T extends StyleLayer>(id: string): T | undefined {
+    getOwnLayer<T extends TypedStyleLayer>(id: string): T | undefined {
         return this._layers[id] as T;
     }
 
@@ -2582,22 +3322,6 @@ class Style extends Evented<MapEvents> {
      */
     hasLayer(id: string): boolean {
         return id in this._mergedLayers;
-    }
-
-    /**
-     * Checks if a specific layer type is present within the style.
-     *
-     * @param {string} type Type of the desired layer.
-     * @returns {boolean} A boolean specifying if the given layer type is present.
-     */
-    hasLayerType(type: string): boolean {
-        for (const layerId in this._layers) {
-            const layer = this._layers[layerId];
-            if (layer.type === type) {
-                return true;
-            }
-        }
-        return false;
     }
 
     setLayerZoomRange(layerId: string, minzoom?: number | null, maxzoom?: number | null) {
@@ -2646,8 +3370,11 @@ class Style extends Evented<MapEvents> {
             return;
         }
 
+        const dependencies = this._layerExpressionDependencies.get(layer.fqid);
+
         if (filter === null || filter === undefined) {
             layer.filter = undefined;
+            if (dependencies) dependencies.invalidateFilter();
             this._updateLayer(layer);
             return;
         }
@@ -2657,6 +3384,7 @@ class Style extends Evented<MapEvents> {
         }
 
         layer.filter = clone(filter);
+        if (dependencies) dependencies.invalidateFilter();
         this._updateLayer(layer);
     }
 
@@ -2689,15 +3417,59 @@ class Style extends Evented<MapEvents> {
                 styleSpec,
                 // Workaround for https://github.com/mapbox/mapbox-gl-js/issues/2407
                 style: {glyphs: true, sprite: true}
-            }));
+            } as unknown as PropertyValidatorOptions));
             if (errors) {
                 return;
             }
         }
 
         layer.setLayoutProperty(name, value);
-        if (layer.configDependencies.size !== 0) this._configDependentLayers.add(layer.fqid);
         this._updateLayer(layer);
+    }
+
+    getLayerProperty<K extends keyof LayerProperty>(layerId: string, name: K): LayerProperty[K] | undefined {
+        const layer = this._checkLayer(layerId);
+        if (!layer) return;
+
+        /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion -- without these casts the return type is too complex to represent (TS2590) */
+        switch (name) {
+        case 'minzoom':      return layer.minzoom as LayerProperty[K];
+        case 'maxzoom':      return layer.maxzoom as LayerProperty[K];
+        case 'filter':       return this.getFilter(layerId) as LayerProperty[K];
+        case 'slot':         return layer.slot as LayerProperty[K];
+        case 'appearances':  return layer.getAppearances().map(a => a.serialize()) as LayerProperty[K];
+        }
+        /* eslint-enable @typescript-eslint/no-unnecessary-type-assertion */
+
+        return (layer.isPaintProperty(name as keyof PaintSpecification) ?
+            this.getPaintProperty(layerId, name as keyof PaintSpecification) :
+            this.getLayoutProperty(layerId, name as keyof LayoutSpecification)) as LayerProperty[K];
+    }
+
+    setLayerProperty<K extends keyof LayerProperty>(layerId: string, name: K, value: LayerProperty[K], options: StyleSetterOptions = {}) {
+        this._checkLoaded();
+
+        const layer = this._checkLayer(layerId);
+        if (!layer) return;
+
+        switch (name) {
+        case 'appearances':
+            layer.setAppearances(value as AppearanceSpecification[]);
+            this._updateLayer(layer);
+            return;
+        case 'minzoom':      return this.setLayerZoomRange(layerId, value as number);
+        case 'maxzoom':      return this.setLayerZoomRange(layerId, null, value as number);
+        case 'filter':       return this.setFilter(layerId, value as FilterSpecification, options);
+        case 'slot':         return this.setSlot(layerId, value as string);
+        }
+
+        if (layer.isPaintProperty(name as keyof PaintSpecification)) {
+            const paintName = name as keyof PaintSpecification;
+            this.setPaintProperty(layerId, paintName, value as PaintSpecification[typeof paintName], options);
+        } else {
+            const layoutName = name as keyof LayoutSpecification;
+            this.setLayoutProperty(layerId, layoutName, value as LayoutSpecification[typeof layoutName], options);
+        }
     }
 
     /**
@@ -2728,14 +3500,13 @@ class Style extends Evented<MapEvents> {
                 objectKey: name,
                 value,
                 styleSpec
-            }));
+            } as PropertyValidatorOptions));
             if (errors) {
                 return;
             }
         }
 
         const requiresRelayout = layer.setPaintProperty(name, value);
-        if (layer.configDependencies.size !== 0) this._configDependentLayers.add(layer.fqid);
         if (requiresRelayout) {
             this._updateLayer(layer);
         }
@@ -2754,17 +3525,16 @@ class Style extends Evented<MapEvents> {
 
         // target is TargetFeature
         if ('target' in target) {
-            if ('featuresetId' in target.target) {
+            if ('featuresetId' in target.target!) {
                 const {featuresetId, importId} = target.target;
                 const fragment = this.getFragmentStyle(importId);
-                const layers = fragment.getFeaturesetLayers(featuresetId);
+                const layers = fragment!.getFeaturesetLayers(featuresetId);
                 for (const {source, sourceLayer} of layers) {
-                    fragment.setFeatureState({id: target.id, source, sourceLayer}, state);
+                    fragment!.setFeatureState({id: target.id, source, sourceLayer} as FeatureSelector, state);
                 }
-            } else if ('layerId' in target.target) {
-                const {layerId} = target.target;
-                const layer = this.getLayer(layerId);
-                this.setFeatureState({id: target.id, source: layer.source, sourceLayer: layer.sourceLayer}, state);
+            } else if ('layerId' in target.target!) {
+                const resolved = this._resolveLayerFragment(target.target.layerId);
+                resolved?.fragment.setFeatureState(({id: target.id, source: resolved.layer.source, sourceLayer: resolved.layer.sourceLayer!} as FeatureSelector), state);
             }
 
             return;
@@ -2773,7 +3543,7 @@ class Style extends Evented<MapEvents> {
         const sourceId = target.source;
         const sourceLayer = target.sourceLayer;
 
-        const source = this._checkSource(sourceId);
+        const source = this._checkSource(sourceId!);
         if (!source) return;
 
         const sourceType = source.type;
@@ -2789,9 +3559,9 @@ class Style extends Evented<MapEvents> {
             this.fire(new ErrorEvent(new Error(`The feature id parameter must be provided.`)));
         }
 
-        const sourceCaches = this.getOwnSourceCaches(sourceId);
+        const sourceCaches = this.getOwnSourceCaches(sourceId!);
         for (const sourceCache of sourceCaches) {
-            sourceCache.setFeatureState(sourceLayer, target.id, state);
+            sourceCache.setFeatureState(sourceLayer, target.id!, state);
         }
     }
 
@@ -2800,17 +3570,16 @@ class Style extends Evented<MapEvents> {
 
         // target is TargetFeature
         if ('target' in target) {
-            if ('featuresetId' in target.target) {
+            if ('featuresetId' in target.target!) {
                 const {featuresetId, importId} = target.target;
                 const fragment = this.getFragmentStyle(importId);
-                const layers = fragment.getFeaturesetLayers(featuresetId);
+                const layers = fragment!.getFeaturesetLayers(featuresetId);
                 for (const {source, sourceLayer} of layers) {
-                    fragment.removeFeatureState({id: target.id, source, sourceLayer}, key);
+                    fragment!.removeFeatureState({id: target.id, source, sourceLayer} as FeatureSelector, key);
                 }
-            } else if ('layerId' in target.target) {
-                const {layerId} = target.target;
-                const layer = this.getLayer(layerId);
-                this.removeFeatureState({id: target.id, source: layer.source, sourceLayer: layer.sourceLayer}, key);
+            } else if ('layerId' in target.target!) {
+                const resolved = this._resolveLayerFragment(target.target.layerId);
+                resolved?.fragment.removeFeatureState({id: target.id, source: resolved.layer.source, sourceLayer: resolved.layer.sourceLayer!}, key);
             }
 
             return;
@@ -2818,7 +3587,7 @@ class Style extends Evented<MapEvents> {
 
         const sourceId = target.source;
 
-        const source = this._checkSource(sourceId);
+        const source = this._checkSource(sourceId!);
         if (!source) return;
 
         const sourceType = source.type;
@@ -2834,7 +3603,7 @@ class Style extends Evented<MapEvents> {
             return;
         }
 
-        const sourceCaches = this.getOwnSourceCaches(sourceId);
+        const sourceCaches = this.getOwnSourceCaches(sourceId!);
         for (const sourceCache of sourceCaches) {
             sourceCache.removeFeatureState(sourceLayer, target.id, key);
         }
@@ -2845,13 +3614,13 @@ class Style extends Evented<MapEvents> {
 
         // target is TargetFeature
         if ('target' in target) {
-            let finalState: FeatureState;
-            if ('featuresetId' in target.target) {
+            let finalState: FeatureState | null | undefined;
+            if ('featuresetId' in target.target!) {
                 const {featuresetId, importId} = target.target;
                 const fragment = this.getFragmentStyle(importId);
-                const layers = fragment.getFeaturesetLayers(featuresetId);
+                const layers = fragment!.getFeaturesetLayers(featuresetId);
                 for (const {source, sourceLayer} of layers) {
-                    const state = fragment.getFeatureState({id: target.id, source, sourceLayer});
+                    const state = fragment!.getFeatureState({id: target.id, source, sourceLayer} as FeatureSelector);
                     // There is possibility that the same feature id exists in multiple sources, and the states of the
                     // features must be consistent through all the sources
                     if (state && !finalState) {
@@ -2861,10 +3630,9 @@ class Style extends Evented<MapEvents> {
                         return;
                     }
                 }
-            } else if ('layerId' in target.target) {
-                const {layerId} = target.target;
-                const layer = this.getLayer(layerId);
-                finalState = this.getFeatureState({id: target.id, source: layer.source, sourceLayer: layer.sourceLayer});
+            } else if ('layerId' in target.target!) {
+                const resolved = this._resolveLayerFragment(target.target.layerId);
+                finalState = resolved?.fragment.getFeatureState(({id: target.id, source: resolved.layer.source, sourceLayer: resolved.layer.sourceLayer!} as FeatureSelector));
             }
 
             return finalState;
@@ -2873,7 +3641,7 @@ class Style extends Evented<MapEvents> {
         const sourceId = target.source;
         const sourceLayer = target.sourceLayer;
 
-        const source = this._checkSource(sourceId);
+        const source = this._checkSource(sourceId!);
         if (!source) return;
 
         const sourceType = source.type;
@@ -2885,18 +3653,48 @@ class Style extends Evented<MapEvents> {
             this.fire(new ErrorEvent(new Error(`The feature id parameter must be provided.`)));
         }
 
-        const sourceCaches = this.getOwnSourceCaches(sourceId);
-        return sourceCaches[0].getFeatureState(sourceLayer, target.id);
+        const sourceCaches = this.getOwnSourceCaches(sourceId!);
+        return sourceCaches[0]!.getFeatureState(sourceLayer, target.id!);
+    }
+
+    resetFeatureStates(target: TargetDescriptor) {
+        this._checkLoaded();
+
+        if ('featuresetId' in target) {
+            const {featuresetId, importId} = target;
+            const fragment = this.getFragmentStyle(importId);
+            if (!fragment) return;
+            const layers = fragment.getFeaturesetLayers(featuresetId);
+            for (const {source, sourceLayer} of layers) {
+                fragment.removeFeatureState({source, sourceLayer} as SourceSelector);
+            }
+        } else {
+            const resolved = this._resolveLayerFragment(target.layerId);
+            resolved?.fragment.removeFeatureState({source: resolved.layer.source, sourceLayer: resolved.layer.sourceLayer!});
+        }
     }
 
     setTransition(transition?: TransitionSpecification | null): Style {
-        this.stylesheet.transition = extend({}, this.stylesheet.transition, transition);
-        this.transition = this.stylesheet.transition;
+        // Before the style loads there is no stylesheet. The loaded style then replaces the transition.
+        if (!this.stylesheet) {
+            this.transition = {...this.transition, ...transition};
+            return this;
+        }
+        // Start from the current transition, which can come from an import, to keep the values that are not provided.
+        this.stylesheet.transition = {...this.transition, ...transition};
+        this.transition = {...defaultTransition, ...this.stylesheet.transition};
         return this;
     }
 
     getTransition(): TransitionSpecification {
-        return extend({}, this.stylesheet.transition);
+        return {...this.stylesheet.transition};
+    }
+
+    setWorldview(worldview: string | undefined | null) {
+        if (worldview === this._worldview) return;
+        this._worldview = worldview!;
+        this.dispatcher.broadcast('upsertRenderParams', {worldview: this._worldview});
+        this.reloadSources();
     }
 
     serialize(): StyleSpecification {
@@ -2912,6 +3710,8 @@ class Style extends Evented<MapEvents> {
             name: this.stylesheet.name,
             metadata: this.stylesheet.metadata,
             fragment: this.stylesheet.fragment,
+            iconsets: this.stylesheet.iconsets,
+            featuresets: this.stylesheet.featuresets,
             imports: this._serializeImports(),
             schema: this.stylesheet.schema,
             camera: this.stylesheet.camera,
@@ -2921,8 +3721,9 @@ class Style extends Evented<MapEvents> {
             fog: this.stylesheet.fog,
             snow: this.stylesheet.snow,
             rain: this.stylesheet.rain,
+            indoor: this.stylesheet.indoor,
             center: this.stylesheet.center,
-            "color-theme": this.stylesheet["color-theme"],
+            'color-theme': this.stylesheet['color-theme'],
             zoom: this.stylesheet.zoom,
             bearing: this.stylesheet.bearing,
             pitch: this.stylesheet.pitch,
@@ -2932,10 +3733,10 @@ class Style extends Evented<MapEvents> {
             projection: this.stylesheet.projection,
             sources: this._serializeSources(),
             layers: this._serializeLayers(this._order)
-        }, (value) => { return value !== undefined; });
+        }, (value) => value !== undefined);
     }
 
-    _updateFilteredLayers(filter: (layer: StyleLayer) => boolean) {
+    _updateFilteredLayers(filter: (layer: TypedStyleLayer) => boolean) {
         for (const layer of Object.values(this._mergedLayers)) {
             if (filter(layer)) {
                 this._updateLayer(layer);
@@ -2943,15 +3744,15 @@ class Style extends Evented<MapEvents> {
         }
     }
 
-    _updateLayer(layer: StyleLayer) {
+    _updateLayer(layer: TypedStyleLayer) {
         this._changes.updateLayer(layer);
         const sourceCache = this.getLayerSourceCache(layer);
-        const fqid = makeFQID(layer.source, layer.scope);
+        const fqid = layer.sourceFqid;
         const sourceCacheUpdates = this._changes.getUpdatedSourceCaches();
-        if (layer.source && !sourceCacheUpdates[fqid] &&
+        if (layer.source && !sourceCacheUpdates[fqid!] &&
             // Skip for raster layers (https://github.com/mapbox/mapbox-gl-js/issues/7865)
             sourceCache && sourceCache.getSource().type !== 'raster') {
-            this._changes.updateSourceCache(fqid, 'reload');
+            this._changes.updateSourceCache(fqid!, 'reload');
             sourceCache.pause();
         }
         layer.invalidateCompiledFilter();
@@ -2977,14 +3778,14 @@ class Style extends Evented<MapEvents> {
         //      This means that that the line_layer feature is above the extrusion_layer_b feature despite
         //      it being in an earlier layer.
 
-        const isLayer3D = (layerId: string) => this._mergedLayers[layerId].is3D();
+        const isLayer3D = (layerId: string) => this._mergedLayers[layerId]!.is3D(!!this.terrain);
 
         const order = this.order;
 
-        const layerIndex: Record<string, any> = {};
+        const layerIndex: Record<string, number> = {};
         const features3D: Array<{feature: Feature; featureIndex: number; intersectionZ: number}> = [];
         for (let l = order.length - 1; l >= 0; l--) {
-            const layerId = order[l];
+            const layerId = order[l]!;
             if (isLayer3D(layerId)) {
                 layerIndex[layerId] = l;
                 for (const sourceResult of sourceResults) {
@@ -3007,17 +3808,17 @@ class Style extends Evented<MapEvents> {
         for (let l = order.length - 1; l >= 0; l--) {
             const layerId = order[l];
 
-            if (isLayer3D(layerId)) {
+            if (isLayer3D(layerId!)) {
                 // add all 3D features that are in or above the current layer
                 for (let i = features3D.length - 1; i >= 0; i--) {
-                    const topmost3D = features3D[i].feature;
-                    if (topmost3D.layer && layerIndex[topmost3D.layer.id] < l) break;
+                    const topmost3D = features3D[i]!.feature;
+                    if (topmost3D.layer && layerIndex[topmost3D.layer.id]! < l) break;
                     features.push(topmost3D);
                     features3D.pop();
                 }
             } else {
                 for (const sourceResult of sourceResults) {
-                    const layerFeatures = sourceResult[layerId];
+                    const layerFeatures = sourceResult[layerId!];
                     if (layerFeatures) {
                         for (const featureWrapper of layerFeatures) {
                             features.push(featureWrapper.feature);
@@ -3030,8 +3831,24 @@ class Style extends Evented<MapEvents> {
         return features;
     }
 
+    queryRasterValue(sourceId: string, lnglat: LngLatLike, parameters: RasterQueryParameters): Promise<RasterQueryResult | null> {
+        const source = this.getOwnSource(sourceId);
+
+        if (!source) {
+            this.fire(new ErrorEvent(new Error(`Source with id "${sourceId}" does not exist in the style.`)));
+            return Promise.resolve(null);
+        }
+
+        if (source.type !== 'raster-array') {
+            this.fire(new ErrorEvent(new Error(`queryRasterValue support only "raster-array" sources.`)));
+            return Promise.resolve(null);
+        }
+
+        return source.queryRasterArrayValue(lnglat, parameters);
+    }
+
     queryRenderedFeatures(queryGeometry: PointLike | [PointLike, PointLike], params: QueryRenderedFeaturesParams | undefined, transform: Transform): GeoJSONFeature[] {
-        let filter;
+        let filter: ReturnType<typeof featureFilter> | undefined;
         if (params && !Array.isArray(params) && params.filter) {
             this._validate(validateFilter, 'queryRenderedFeatures.filter', params.filter, null, params);
             filter = featureFilter(params.filter);
@@ -3039,7 +3856,7 @@ class Style extends Evented<MapEvents> {
 
         const queries: Record<string, QrfQuery & {has3DLayers?: boolean}> = {};
 
-        const addLayerToQuery = (styleLayer: StyleLayer) => {
+        const addLayerToQuery = (styleLayer: TypedStyleLayer) => {
             // Skip layers that don't have features.
             if (featurelessLayerTypes.has(styleLayer.type)) return;
 
@@ -3047,9 +3864,9 @@ class Style extends Evented<MapEvents> {
             assert(sourceCache, 'queryable layers must have a source');
 
             const querySourceCache = queries[sourceCache.id] = queries[sourceCache.id] || {sourceCache, layers: {}, has3DLayers: false};
-            if (styleLayer.is3D()) querySourceCache.has3DLayers = true;
+            if (styleLayer.is3D(!!this.terrain)) querySourceCache.has3DLayers = true;
             querySourceCache.layers[styleLayer.fqid] = querySourceCache.layers[styleLayer.fqid] || {styleLayer, targets: []};
-            querySourceCache.layers[styleLayer.fqid].targets.push({filter});
+            querySourceCache.layers[styleLayer.fqid]!.targets!.push({filter});
         };
 
         if (params && params.layers) {
@@ -3069,16 +3886,16 @@ class Style extends Evented<MapEvents> {
             }
         } else {
             for (const layerId in this._layers) {
-                addLayerToQuery(this._layers[layerId]);
+                addLayerToQuery(this._layers[layerId]!);
             }
         }
 
         const renderedFeatures = this._queryRenderedFeatures(queryGeometry, queries, transform);
         const sortedFeatures = this._flattenAndSortRenderedFeatures(renderedFeatures);
 
-        const features = [];
+        const features: GeoJSONFeature[] = [];
         for (const feature of sortedFeatures) {
-            const scope = getScopeFromFQID(feature.layer.id);
+            const scope = getOuterScopeFromFQID(feature.layer.id);
             if (scope === this.scope) features.push(feature);
         }
 
@@ -3086,7 +3903,7 @@ class Style extends Evented<MapEvents> {
     }
 
     queryRenderedFeatureset(queryGeometry: PointLike | [PointLike, PointLike], params: QueryRenderedFeaturesetParams | undefined, transform: Transform): TargetFeature[] {
-        let filter;
+        let filter: ReturnType<typeof featureFilter> | undefined;
         if (params && !Array.isArray(params) && params.filter) {
             this._validate(validateFilter, 'queryRenderedFeatures.filter', params.filter, null, params);
             filter = featureFilter(params.filter);
@@ -3096,7 +3913,7 @@ class Style extends Evented<MapEvents> {
         const targets: QrfTarget[] = [];
 
         if (params && params.target) {
-            targets.push(Object.assign({}, params, {targetId, filter}));
+            targets.push({...params, targetId, filter});
         } else {
             // Query all root-level featuresets
             const featuresetDescriptors = this.getFeaturesetDescriptors();
@@ -3115,45 +3932,42 @@ class Style extends Evented<MapEvents> {
 
         const features = this.queryRenderedTargets(queryGeometry, targets, transform);
 
-        const targetFeatures = [];
+        const targetFeatures: TargetFeature[] = [];
         const uniqueFeatureSet = new Set<string>();
         for (const feature of features) {
-            for (const variant of feature.variants[targetId]) {
+            for (const variant of feature.variants![targetId]!) {
                 if (shouldSkipFeatureVariant(variant, feature, uniqueFeatureSet)) {
                     continue;
                 }
                 targetFeatures.push(new TargetFeature(feature, variant));
             }
         }
-
         return targetFeatures;
     }
 
     queryRenderedTargets(queryGeometry: PointLike | [PointLike, PointLike], targets: QrfTarget[], transform: Transform): Feature[] {
         const queries: Record<string, QrfQuery & {has3DLayers?: boolean}> = {};
 
-        const addLayerToQuery = (styleLayer: StyleLayer, sourceCache: SourceCache, target: QrfTarget, selector?: FeaturesetSelector) => {
+        const addLayerToQuery = (styleLayer: TypedStyleLayer, sourceCache: SourceCache, target: QrfTarget, selector?: FeaturesetSelector) => {
             assert(sourceCache, 'queryable layers must have a source');
 
             const querySourceCache = queries[sourceCache.id] = queries[sourceCache.id] || {sourceCache, layers: {}, has3DLayers: false};
             querySourceCache.layers[styleLayer.fqid] = querySourceCache.layers[styleLayer.fqid] || {styleLayer, targets: []};
-            if (styleLayer.is3D()) querySourceCache.has3DLayers = true;
+            if (styleLayer.is3D(!!this.terrain)) querySourceCache.has3DLayers = true;
 
             if (!selector) {
                 target.uniqueFeatureID = false;
-                querySourceCache.layers[styleLayer.fqid].targets.push(target);
+                querySourceCache.layers[styleLayer.fqid]!.targets!.push(target);
                 return;
             }
 
-            querySourceCache.layers[styleLayer.fqid].targets.push(Object.assign({}, target, {
-                namespace: selector.namespace,
+            querySourceCache.layers[styleLayer.fqid]!.targets!.push({...target, namespace: selector.namespace,
                 properties: selector.properties,
-                uniqueFeatureID: selector.uniqueFeatureID
-            }));
+                uniqueFeatureID: selector.uniqueFeatureID});
         };
 
         for (const target of targets) {
-            if ('featuresetId' in target.target) {
+            if ('featuresetId' in target.target!) {
                 const {featuresetId, importId} = target.target;
                 const style = this.getFragmentStyle(importId);
                 if (!style || !style._featuresetSelectors) continue;
@@ -3168,14 +3982,14 @@ class Style extends Evented<MapEvents> {
                     const styleLayer = style.getOwnLayer(selector.layerId);
                     if (!styleLayer || featurelessLayerTypes.has(styleLayer.type)) continue;
                     const sourceCache = style.getOwnLayerSourceCache(styleLayer);
-                    addLayerToQuery(styleLayer, sourceCache, target, selector);
+                    addLayerToQuery(styleLayer, sourceCache!, target, selector);
                 }
-            } else if ('layerId' in target.target) {
+            } else if ('layerId' in target.target!) {
                 const {layerId} = target.target;
                 const styleLayer = this.getLayer(layerId);
                 if (!styleLayer || featurelessLayerTypes.has(styleLayer.type)) continue;
                 const sourceCache = this.getLayerSourceCache(styleLayer);
-                addLayerToQuery(styleLayer, sourceCache, target);
+                addLayerToQuery(styleLayer, sourceCache!, target);
             }
         }
 
@@ -3196,10 +4010,11 @@ class Style extends Evented<MapEvents> {
         for (const sourceCacheId in queries) {
             const queryResult = queryRenderedFeatures(
                 queryGeometryStruct,
-                queries[sourceCacheId],
+                queries[sourceCacheId]!,
                 this._availableImages,
                 transform,
                 showQueryGeometry,
+                this.getActualScope()
             );
 
             if (Object.keys(queryResult).length) queryResults.push(queryResult);
@@ -3210,14 +4025,15 @@ class Style extends Evented<MapEvents> {
         if (this.placement) {
             for (const sourceCacheId in queries) {
                 // Skip non-symbol source caches
-                if (!queries[sourceCacheId].sourceCache._onlySymbols) continue;
+                if (queries[sourceCacheId]!.sourceCache._renderSourceType !== RenderSourceType.Symbol) continue;
 
                 const queryResult = queryRenderedSymbols(
                     queryGeometryStruct.screenGeometry,
-                    queries[sourceCacheId],
+                    queries[sourceCacheId]!,
                     this._availableImages,
                     this.placement.collisionIndex,
                     this.placement.retainedQueryData,
+                    this.map.getWorldview()!
                 );
 
                 if (Object.keys(queryResult).length) queryResults.push(queryResult);
@@ -3240,30 +4056,13 @@ class Style extends Evented<MapEvents> {
             this._validate(validateFilter, 'querySourceFeatures.filter', filter, null, params);
         }
 
-        let results = [];
+        let results: Array<Feature> = [];
         const sourceCaches = this.getOwnSourceCaches(sourceId);
         for (const sourceCache of sourceCaches) {
             results = results.concat(querySourceFeatures(sourceCache, params));
         }
 
         return results;
-    }
-
-    addSourceType(name: string, SourceType: SourceClass, callback: Callback<undefined>): void {
-        if (Style.getSourceType(name)) {
-            return callback(new Error(`A source type called "${name}" already exists.`));
-        }
-
-        Style.setSourceType(name, SourceType);
-
-        if (!SourceType.workerSourceURL) {
-            return callback(null, null);
-        }
-
-        this.dispatcher.broadcast('loadWorkerSource', {
-            name,
-            url: SourceType.workerSourceURL
-        }, callback);
     }
 
     getFlatLight(): LightSpecification {
@@ -3276,7 +4075,7 @@ class Style extends Evented<MapEvents> {
         const light = this.light.getLight();
         let _update = false;
         for (const key in lightOptions) {
-            if (!deepEqual(lightOptions[key], light[key])) {
+            if (!deepEqual(lightOptions[key as keyof LightSpecification], light[key as keyof LightSpecification])) {
                 _update = true;
                 break;
             }
@@ -3289,11 +4088,61 @@ class Style extends Evented<MapEvents> {
         this.light.updateTransitions(parameters);
     }
 
+    hasTerrain(): boolean {
+        return !!this.terrain && this.terrain.drapeRenderMode === DrapeRenderMode.elevated;
+    }
+
     getTerrain(): TerrainSpecification | null | undefined {
-        return this.terrain && this.terrain.drapeRenderMode === DrapeRenderMode.elevated ? this.terrain.get() : null;
+        return this.hasTerrain() ? this.terrain!.get() : null;
+    }
+
+    /**
+     * Triggers the Lite module load and tracks pending state so that `loaded()` returns
+     * false until the terrain renderer factory is registered. Idempotent — safe to call
+     * multiple times; the module is cached by the JS runtime after the first import.
+     */
+    _startLiteLoad() {
+        if (this._drapingLoaded !== undefined) return;
+        this._drapingLoaded = false;
+        const rendererWasReady = !!Lite.loaded;
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        prepareLiteMain().then(() => {
+            this._drapingLoaded = true;
+            if (this.map._removed || this.dispatcher.actors.length === 0) return;
+
+            if (rendererWasReady) {
+                this.map.triggerRepaint();
+            } else {
+                this.applyProjectionUpdate();
+                this.map._update(false);
+            }
+        });
+    }
+
+    _getRasterMaskUser(id: string, target: 'layer' | 'import'): string | undefined {
+        for (const layerId of this._order) {
+            const layer = this._layers[layerId];
+            if (layer!.type !== 'raster' || !layer.getPaintProperty('raster-mask')) continue;
+            const importId = layer.getPaintProperty('raster-mask-import');
+            if (target === 'import' ? importId === id : !importId && layer.getPaintProperty('raster-mask') === id) {
+                return layerId;
+            }
+        }
+        return undefined;
+    }
+
+    _startRasterArrayLoad() {
+        if (this._rasterArrayLoaded !== undefined) return;
+        this._rasterArrayLoaded = false;
+        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+        prepareRasterArrayMain().then(() => {
+            this._rasterArrayLoaded = true;
+            if (!this.map._removed) this.map.triggerRepaint();
+        });
     }
 
     setTerrainForDraping() {
+        this._startLiteLoad();
         const mockTerrainOptions = {source: '', exaggeration: 0};
         this.setTerrain(mockTerrainOptions, DrapeRenderMode.deferred);
     }
@@ -3310,7 +4159,7 @@ class Style extends Evented<MapEvents> {
     // eslint-disable-next-line no-warning-comments
     // TODO: generic approach for root level property: light, terrain, skybox.
     // It is not done here to prevent rebasing issues.
-    setTerrain(terrainOptions?: TerrainSpecification | null, drapeRenderMode: number = DrapeRenderMode.elevated) {
+    setTerrain(terrainOptions?: TerrainSpecification | TerrainSpecificationUpdate | null, drapeRenderMode: number = DrapeRenderMode.elevated) {
         this._checkLoaded();
 
         // Disabling
@@ -3341,24 +4190,25 @@ class Style extends Evented<MapEvents> {
 
         this.checkCanvasFingerprintNoise();
 
-        let options: TerrainSpecification = terrainOptions;
-        const isUpdating = terrainOptions.source == null;
+        let options: TerrainSpecification | TerrainSpecificationUpdate = terrainOptions;
+        const isUpdating = !("source" in terrainOptions) || terrainOptions.source == null;
         if (drapeRenderMode === DrapeRenderMode.elevated) {
+            this._startLiteLoad();
             if (this.disableElevatedTerrain) return;
 
             // Input validation and source object unrolling
-            if (typeof options.source === 'object') {
+            if ("source" in options && typeof options.source === 'object') {
                 const id = 'terrain-dem-src';
                 this.addSource(id, options.source);
                 options = clone(options);
-                options = extend(options, {source: id});
+                options = Object.assign(options, {source: id});
             }
 
-            const validationOptions = extend({}, options);
-            const validationProps: Record<string, any> = {};
+            const validationOptions = {...options};
+            const validationProps: {style?: StyleSpecification} = {};
 
             if (this.terrain && isUpdating) {
-                validationOptions.source = this.terrain.get().source;
+                (validationOptions as TerrainSpecification).source = this.terrain.get().source;
 
                 const fragmentStyle = this.terrain ? this.getFragmentStyle(this.terrain.scope) : null;
                 if (fragmentStyle) {
@@ -3374,22 +4224,25 @@ class Style extends Evented<MapEvents> {
         // Enabling
         if (!this.terrain || (this.terrain.scope !== this.scope && !isUpdating) || (this.terrain && drapeRenderMode !== this.terrain.drapeRenderMode)) {
             if (!options) return;
-            this._createTerrain(options, drapeRenderMode);
+            this._createTerrain(options as TerrainSpecification, drapeRenderMode);
             this.fire(new Event('data', {dataType: 'style'}));
         } else { // Updating
             const terrain = this.terrain;
             const currSpec = terrain.get();
 
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
             for (const name of Object.keys(styleSpec.terrain)) {
                 // Fallback to use default style specification when the properties wasn't set
-                if (!options.hasOwnProperty(name) && !!styleSpec.terrain[name].default) {
-                    options[name] = styleSpec.terrain[name].default;
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+                if (!Object.hasOwn(options, name) && !!styleSpec.terrain[name].default) {
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+                    (options as Record<string, unknown>)[name] = styleSpec.terrain[name].default;
                 }
             }
             for (const key in terrainOptions) {
-                if (!deepEqual(terrainOptions[key], currSpec[key])) {
+                if (!deepEqual((terrainOptions as TerrainSpecification)[key as keyof TerrainSpecification], currSpec[key as keyof TerrainSpecification])) {
                     terrain.set(terrainOptions, this.options);
-                    this.stylesheet.terrain = terrainOptions;
+                    this.stylesheet.terrain = terrainOptions as TerrainSpecification;
                     const parameters = this._getTransitionParameters({duration: 0});
                     terrain.updateTransitions(parameters);
                     this.fire(new Event('data', {dataType: 'style'}));
@@ -3446,11 +4299,7 @@ class Style extends Evented<MapEvents> {
             // Remove fog
             delete this.fog;
             delete this.stylesheet.fog;
-            this._markersNeedUpdate = true;
-            return;
-        }
-
-        if (!this.fog) {
+        } else if (!this.fog) {
             // Initialize Fog
             this._createFog(fogOptions);
         } else {
@@ -3465,6 +4314,8 @@ class Style extends Evented<MapEvents> {
         }
 
         this._markersNeedUpdate = true;
+        // Fog axis flipped — rebuild precompile.
+        if (this._programPrecompiler) this._programPrecompiler.reset();
     }
 
     getSnow(): SnowSpecification | null | undefined {
@@ -3533,10 +4384,10 @@ class Style extends Evented<MapEvents> {
         const updateStyle = () => {
             for (const layerId in this._layers) {
                 const layer = this._layers[layerId];
-                layer.lut = this._styleColorTheme.lut;
+                layer!.lut = this._styleColorTheme.lut;
             }
             for (const id in this._sourceCaches) {
-                this._sourceCaches[id].clearTiles();
+                this._sourceCaches[id]!.clearTiles();
             }
         };
 
@@ -3565,21 +4416,21 @@ class Style extends Evented<MapEvents> {
             warnOnce(`Note: setColorTheme is called on a style with a color-theme override, the passed color-theme won't be visible.`);
         }
 
-        this._styleColorTheme.colorTheme = colorTheme;
+        this._styleColorTheme.colorTheme = colorTheme!;
         this._reloadColorTheme();
     }
 
     setImportColorTheme(importId: string, colorTheme?: ColorThemeSpecification) {
         const fragmentStyle = this.getFragmentStyle(importId);
         if (!fragmentStyle) return;
-        fragmentStyle._styleColorTheme.colorThemeOverride = colorTheme;
+        fragmentStyle._styleColorTheme.colorThemeOverride = colorTheme!;
         fragmentStyle._reloadColorTheme();
     }
 
     _getTransitionParameters(transition?: TransitionSpecification | null): TransitionParameters {
         return {
             now: browser.now(),
-            transition: extend(this.transition, transition)
+            transition: {...this.transition, ...transition}
         };
     }
 
@@ -3588,11 +4439,11 @@ class Style extends Evented<MapEvents> {
             return;
         }
 
-        const draped = [];
-        const nonDraped = [];
+        const draped: string[] = [];
+        const nonDraped: string[] = [];
         for (const layerId of this._mergedOrder) {
             const layer = this._mergedLayers[layerId];
-            if (this.isLayerDraped(layer)) {
+            if (this.isLayerDraped(layer!)) {
                 draped.push(layerId);
             } else {
                 nonDraped.push(layerId);
@@ -3605,7 +4456,7 @@ class Style extends Evented<MapEvents> {
     }
 
     _createTerrain(terrainOptions: TerrainSpecification, drapeRenderMode: number) {
-        const terrain = this.terrain = new Terrain(terrainOptions, drapeRenderMode, this.scope, this.options);
+        const terrain = this.terrain = new Terrain(terrainOptions, drapeRenderMode, this.scope, this.options, this.map.getWorldview()!);
 
         // We need to update the stylesheet only for the elevated mode,
         // i.e., mock terrain shouldn't be propagated to the stylesheet
@@ -3618,12 +4469,16 @@ class Style extends Evented<MapEvents> {
         this._force3DLayerUpdate();
         const parameters = this._getTransitionParameters({duration: 0});
         terrain.updateTransitions(parameters);
+        // Evaluate the terrain properties synchronously so that consumers such as
+        // Terrain#update can access them before the next Style#update runs (#13665).
+        const evaluationParameters = new EvaluationParameters(this.z || 0, {...parameters, worldview: this.map.getWorldview()!});
+        terrain.recalculate(evaluationParameters);
     }
 
     _force3DLayerUpdate() {
         for (const layerId in this._layers) {
             const layer = this._layers[layerId];
-            if (layer.type === 'fill-extrusion') {
+            if (layer!.type === 'fill-extrusion') {
                 this._updateLayer(layer);
             }
         }
@@ -3632,56 +4487,62 @@ class Style extends Evented<MapEvents> {
     _forceSymbolLayerUpdate() {
         for (const layerId in this._layers) {
             const layer = this._layers[layerId];
-            if (layer.type === 'symbol') {
+            if (layer!.type === 'symbol') {
                 this._updateLayer(layer);
             }
         }
     }
 
-    _validate(
-        validate: Validator,
+    _validate<T>(
+        validate: Validator<(options: T) => unknown>,
         key: string,
-        value: any,
-        props: any,
-        options: {
-            validate?: boolean;
-        } = {},
+        value: unknown,
+        props?: object | null,
+        options: {validate?: boolean} = {},
     ): boolean {
         if (options && options.validate === false) {
             return false;
         }
 
         // Fallback to the default glyphs URL if none is specified
-        const style = extend({}, this.serialize());
-        return emitValidationErrors(this, validate.call(validateStyle, extend({
-            key,
+        const style = {...this.serialize()};
+
+        return emitValidationErrors(this, validate.call(validateStyle, {key,
             style,
             value,
-            styleSpec
-        }, props)));
+            styleSpec, ...props} as T));
     }
 
     _remove() {
+        if (this._programPrecompiler) {
+            this._programPrecompiler.reset();
+            this._programPrecompiler = null;
+        }
         if (this._request) {
             this._request.cancel();
             this._request = null;
         }
         if (this._spriteRequest) {
-            this._spriteRequest.cancel();
+            this._spriteRequest.abort();
             this._spriteRequest = null;
         }
 
-        rtlTextPluginEvented.off('pluginStateChange', this._rtlTextPluginCallback);
-
         for (const layerId in this._mergedLayers) {
             const layer = this._mergedLayers[layerId];
-            layer.setEventedParent(null);
+            layer!.setEventedParent(null);
         }
 
         for (const id in this._mergedSourceCaches) {
-            this._mergedSourceCaches[id].clearTiles();
-            this._mergedSourceCaches[id].setEventedParent(null);
+            const sourceCache = this._mergedSourceCaches[id]!;
+            sourceCache.clearTiles();
+            sourceCache.setEventedParent(null);
+            const source = sourceCache.getSource();
+            if (source && source.onRemove) source.onRemove(this.map);
         }
+
+        this.imageManager.removeScope(this.scope);
+        if (this.isRootStyle()) this.imageManager.imageAtlasCache.clear();
+        else this.imageManager.imageAtlasCache.removeScope(this.scope);
 
         this.setEventedParent(null);
 
@@ -3691,11 +4552,13 @@ class Style extends Evented<MapEvents> {
         delete this.terrain;
         delete this.ambientLight;
         delete this.directionalLight;
+        if (this.indoorManager) this.indoorManager.destroy();
 
         // Shared managers should be removed only on removing the root style
         if (this.isRootStyle()) {
             this.imageManager.setEventedParent(null);
             this.modelManager.setEventedParent(null);
+            this.modelManager.destroy();
             this.dispatcher.remove();
         }
     }
@@ -3709,7 +4572,16 @@ class Style extends Evented<MapEvents> {
 
     clearSources() {
         for (const id in this._mergedSourceCaches) {
-            this._mergedSourceCaches[id].clearTiles();
+            this._mergedSourceCaches[id]!.clearTiles();
+        }
+    }
+
+    clearLayers() {
+        for (const id in this._mergedLayers) {
+            const layer = this._mergedLayers[id]!;
+            if (layer._clear) {
+                layer._clear();
+            }
         }
     }
 
@@ -3740,39 +4612,122 @@ class Style extends Evented<MapEvents> {
         if (this.directionalLight) {
             lightDirection = shadowDirectionFromProperties(this.directionalLight);
         }
+
+        // Hack to ensure that for procedural buildings we don't reparse the tile on zoom levels
+        // above source maxzoom. Here we assume that building layer has its own separate source.
+        const sourcesForBuildingLayers: Set<string> = new Set();
+        // Find sources with elevated layers
+        const sourcesWithElevatedLayers: Set<string> = new Set();
+        const sourcesWithRoadElevatedLayers: Set<string> = new Set();
+        const sourcesWithRasterElevatedOverTerrain: Set<string> = new Set();
+        for (const id in this._mergedLayers) {
+            const layer = this._mergedLayers[id]!;
+            if (layer.type === 'building') {
+                sourcesForBuildingLayers.add(layer.source);
+            } else if (layer.type === 'raster' && layer.paint && (layer.paint.get('raster-elevation-reference') === 'ground')) {
+                sourcesWithRasterElevatedOverTerrain.add(layer.source);
+            }
+            if (layer.hasElevation() && !sourcesWithElevatedLayers.has(layer.source)) {
+                sourcesWithElevatedLayers.add(layer.source);
+            }
+            if (layer.hasRoadElevation() && !sourcesWithRoadElevatedLayers.has(layer.source)) {
+                sourcesWithRoadElevatedLayers.add(layer.source);
+            }
+        }
+
+        // Set fade range before source cache updates so tiles loading on this
+        // frame see the correct forceHdCoveredFalse flag.
+        this.updateFrcCoverageFadeRange();
+
         for (const id in this._mergedSourceCaches) {
-            this._mergedSourceCaches[id].update(transform, undefined, undefined, lightDirection);
+            const sourceCache = this._mergedSourceCaches[id]!;
+            const elevatedLayers = sourcesWithElevatedLayers.has(sourceCache._source.id);
+            const roadElevatedLayers = sourcesWithRoadElevatedLayers.has(sourceCache._source.id);
+            sourceCache._isRasterElevatedOverTerrain = sourcesWithRasterElevatedOverTerrain.has(sourceCache._source.id);
+            if (sourcesForBuildingLayers.has(sourceCache._source.id)) {
+                sourceCache._source.reparseOverscaled = false;
+            }
+            sourceCache.update(transform, undefined, undefined, lightDirection!, elevatedLayers, roadElevatedLayers);
+        }
+
+        this.updateFrcCoverage();
+        this.updateElevationCoverage();
+    }
+
+    _reloadSources() {
+        for (const id in this._sourceCaches) {
+            const sourceCache = this._sourceCaches[id];
+            sourceCache!.resume();
+            sourceCache!.reload();
         }
     }
 
-    _generateCollisionBoxes() {
-        for (const id in this._sourceCaches) {
-            const sourceCache = this._sourceCaches[id];
-            sourceCache.resume();
-            sourceCache.reload();
+    updateFrcCoverageFadeRange() {
+        if (!this.map.painter || !HD.updateFrcCoverageFadeRange) return;
+        HD.updateFrcCoverageFadeRange(this, this.map.painter);
+    }
+
+    updateFrcCoverage() {
+        if (this._hdCoverage && HD.updateFrcCoverage) HD.updateFrcCoverage(this, this._hdCoverage);
+    }
+
+    updateElevationCoverage() {
+        if (!this.isRootStyle()) return;
+        if (HD.setupAndUpdateElevationCoverage) HD.setupAndUpdateElevationCoverage(this);
+    }
+
+    _handleLayerOrderChange() {
+        this._requestFullLabelPlacement();
+        this.fire(new Event('neworder'));
+    }
+
+    _requestFullLabelPlacement() {
+        if (!this.pauseablePlacement) {
+            this.pauseablePlacement = new PauseablePlacement();
+        }
+
+        // Anything that changes our "in progress" layer and tile indices requires us
+        // to start over. When we start over, we do a full placement instead of incremental
+        // to prevent starvation.
+        // We need to restart placement to keep layer indices in sync.
+        this.pauseablePlacement.requestFullPlacement();
+    }
+
+    _setLabelPlacementStale() {
+        if (this.placement) {
+            this.placement.setStale();
         }
     }
 
     _updatePlacement(
-        painter: Painter,
         transform: Transform,
         showCollisionBoxes: boolean,
         fadeDuration: number,
         crossSourceCollisions: boolean,
         replacementSource: ReplacementSource,
-        forceFullPlacement: boolean = false,
-    ): {
-        needsRerender: boolean;
-    } {
+        placementAlgorithmName?: PlacementAlgorithmName,
+    ): boolean {
+        if (!this.pauseablePlacement) {
+            this.pauseablePlacement = new PauseablePlacement();
+        }
+
         let symbolBucketsChanged = false;
         let placementCommitted = false;
 
-        const layerTiles: Record<string, any> = {};
-        const layerTilesInYOrder: Record<string, any> = {};
+        const layerTiles: Record<string, Tile[]> = {};
+        const layerTilesInYOrder: Record<string, Tile[]> = {};
 
-        for (const layerId of this._mergedOrder) {
+        const useGlobalPlacement = placementAlgorithmName === 'global';
+        const layerOrder = useGlobalPlacement ? [] : this._mergedOrder;
+
+        let globalPlacementHasActiveFade = false;
+        if (useGlobalPlacement) {
+            globalPlacementHasActiveFade = this._driveGlobalPlacement(transform, replacementSource, fadeDuration, showCollisionBoxes);
+        }
+
+        for (const layerId of layerOrder) {
             const styleLayer = this._mergedLayers[layerId];
-            if (styleLayer.type !== 'symbol') continue;
+            if (styleLayer!.type !== 'symbol') continue;
 
             const sourceId = makeFQID(styleLayer.source, styleLayer.scope);
 
@@ -3790,34 +4745,37 @@ class Style extends Evented<MapEvents> {
             const layerBucketsChanged = this.crossTileSymbolIndex.addLayer(styleLayer, sourceTiles, transform.center.lng, transform.projection);
             symbolBucketsChanged = symbolBucketsChanged || layerBucketsChanged;
         }
-        this.crossTileSymbolIndex.pruneUnusedLayers(this._mergedOrder);
+        this.crossTileSymbolIndex.pruneUnusedLayers(layerOrder);
 
-        // Anything that changes our "in progress" layer and tile indices requires us
-        // to start over. When we start over, we do a full placement instead of incremental
-        // to prevent starvation.
-        // We need to restart placement to keep layer indices in sync.
-        // Also force full placement when fadeDuration === 0 to ensure that newly loaded
-        // tiles will fully display symbols in their first frame
-        forceFullPlacement = forceFullPlacement || this._layerOrderChanged || fadeDuration === 0;
+        const transformChanged = Boolean(this.placement && !transform.equals(this.placement.transform));
+        const replacementSourceChanged = Boolean(this.placement && ((this.placement.lastReplacementSourceUpdateTime !== 0 && !replacementSource) || this.placement.lastReplacementSourceUpdateTime !== replacementSource.updateTime));
 
-        if (this._layerOrderChanged) {
-            this.fire(new Event('neworder'));
-        }
+        const isDonePlacementConsideredStale = transformChanged || replacementSourceChanged || symbolBucketsChanged;
+        // Force full placement when fadeDuration === 0 to ensure that newly loaded
+        // tiles will fully display symbols in their first frame.
+        // Make sure to not do this for the static camera, otherwise
+        // we will do expensive full placements on every frame.
+        const newImmediatePlacementRequired = (isDonePlacementConsideredStale || this.pauseablePlacement.isStale()) && fadeDuration === 0;
+        const newNormalPlacementRequired = this.pauseablePlacement.isDone() && !this.placement.stillRecent(browser.now(), transform.zoom) && fadeDuration !== 0;
 
-        if (forceFullPlacement || !this.pauseablePlacement || (this.pauseablePlacement.isDone() && !this.placement.stillRecent(browser.now(), transform.zoom))) {
+        if (this.pauseablePlacement.isFullPlacementRequested() || !this.pauseablePlacement.placement || newImmediatePlacementRequired || newNormalPlacementRequired) {
             const fogState = this.fog && transform.projection.supportsFog ? this.fog.state : null;
-            this.pauseablePlacement = new PauseablePlacement(transform, this._mergedOrder, forceFullPlacement, showCollisionBoxes, fadeDuration, crossSourceCollisions, this.placement, fogState, this._buildingIndex);
-            this._layerOrderChanged = false;
+            this.pauseablePlacement = this.pauseablePlacement.startNewPlacement(transform, layerOrder, showCollisionBoxes, fadeDuration, crossSourceCollisions, this.placement, fogState, this._buildingIndex);
+            if (this.map.painter) {
+                const raw = this.map.painter.maxFrontCutoffRawStart;
+                if (raw > 0) {
+                    const pitchDeg = transform.pitch * 180 / Math.PI;
+                    if (pitchDeg >= 15) {
+                        const t = Math.min(1, Math.max(0, (pitchDeg - 15) / 5));
+                        const pitchBlend = t * t * (3 - 2 * t);
+                        this.pauseablePlacement.placement.frontCutoffStart = -0.5 * (1 - pitchBlend) + raw * pitchBlend;
+                    }
+                }
+            }
         }
 
-        if (this.pauseablePlacement.isDone()) {
-            // the last placement finished running, but the next one hasn’t
-            // started yet because of the `stillRecent` check immediately
-            // above, so mark it stale to ensure that we request another
-            // render frame
-            this.placement.setStale();
-        } else {
-            this.pauseablePlacement.continuePlacement(this._mergedOrder, this._mergedLayers, layerTiles, layerTilesInYOrder, this.map.painter.scaleFactor);
+        if (!this.pauseablePlacement.isDone()) {
+            this.pauseablePlacement.continuePlacement(layerOrder, this._mergedLayers, layerTiles, layerTilesInYOrder);
 
             if (this.pauseablePlacement.isDone()) {
                 this.placement = this.pauseablePlacement.commit(browser.now());
@@ -3828,43 +4786,129 @@ class Style extends Evented<MapEvents> {
                 // since the placement gets split over multiple frames it is possible
                 // these buckets were processed before they were changed and so the
                 // placement is already stale while it is in progress
-                this.pauseablePlacement.placement.setStale();
+                this.pauseablePlacement.setStale();
             }
+        } else if (isDonePlacementConsideredStale && fadeDuration !== 0) {
+            this.pauseablePlacement.setStale();
         }
 
         if (placementCommitted || symbolBucketsChanged) {
             this._buildingIndex.onNewFrame(transform.zoom);
-            for (let i = 0; i < this._mergedOrder.length; i++) {
-                const layerId = this._mergedOrder[i];
-                const styleLayer = this._mergedLayers[layerId];
-                if (styleLayer.type !== 'symbol') continue;
-                const checkAgainstClipLayer = this.isLayerClipped(styleLayer);
-                this.placement.updateLayerOpacities(styleLayer, layerTiles[makeFQID(styleLayer.source, styleLayer.scope)], i, checkAgainstClipLayer ? replacementSource : null);
+            for (let i = 0; i < layerOrder.length; i++) {
+                const layerId = layerOrder[i];
+                const styleLayer = this._mergedLayers[layerId!];
+                if (styleLayer!.type !== 'symbol') continue;
+                if (styleLayer.visibility === 'none') continue;
+                const isLayerClipped = this.isLayerClipped(styleLayer);
+                this.placement.updateLayerOpacities(styleLayer, layerTiles[makeFQID(styleLayer.source, styleLayer.scope)]!, i, isLayerClipped ? replacementSource : null, showCollisionBoxes);
             }
         }
 
         // needsRender is false when we have just finished a placement that didn't change the visibility of any symbols
-        const needsRerender = !this.pauseablePlacement.isDone() || this.placement.hasTransitions(browser.now());
-        return {needsRerender};
+        return !this.pauseablePlacement.isDone() || this.placement.isStale() || this.placement.hasTransitions(browser.now()) || globalPlacementHasActiveFade;
+    }
+
+    // Runs one global placement pass per frame, driving each symbol layer's placeSymbols() hook.
+    // Returns whether any symbol touched this run is still mid-fade
+    _driveGlobalPlacement(transform: Transform, replacementSource: ReplacementSource, fadeDuration: number, collectDebugData: boolean): boolean {
+        if (transform.width === 0 || transform.height === 0) return false;
+
+        if (!this.globalPlacement) {
+            this.globalPlacement = new GlobalPlacement();
+        }
+        const globalPlacement = this.globalPlacement;
+
+        globalPlacement.startPlacement(browser.now(), transform.width, transform.height, collectDebugData);
+
+        this._buildingIndex.onNewFrame(transform.zoom);
+
+        const fogState = this.fog && transform.projection.supportsFog ? this.fog.state : null;
+
+        if (this._groupOrdersVersion !== this._mergedOrderVersion || !this._groupOrders) {
+            const groupOrders: PlacementGroupOrders = new Map();
+            for (let position = 0; position < this._mergedOrder.length; position++) {
+                const styleLayer = this._mergedLayers[this._mergedOrder[position]!];
+                if (styleLayer!.type === 'placement-group') {
+                    groupOrders.set(styleLayer.fqid, subgroupOrderForLayerPosition(position));
+                }
+            }
+            this._groupOrders = groupOrders;
+            this._groupOrdersVersion = this._mergedOrderVersion;
+        }
+        const groupOrders = this._groupOrders;
+
+        const mercatorCenter: [number, number] = [
+            mercatorXfromLng(transform.center.lng),
+            mercatorYfromLat(transform.center.lat)
+        ];
+
+        const placementParameters: SymbolPlacementParameters = {
+            globalPlacement,
+            transform,
+            buildingIndex: this._buildingIndex,
+            fogState,
+            groupOrders,
+            replacementSource,
+            mercatorCenter,
+            fadeDuration
+        };
+
+        const sourceTiles: Record<string, Array<Tile>> = {};
+        let hasActiveFade = false;
+
+        for (let position = 0; position < this._mergedOrder.length; position++) {
+            const styleLayer = this._mergedLayers[this._mergedOrder[position]!];
+            if (styleLayer!.type !== 'symbol') continue;
+
+            const sourceCache = this.getLayerSourceCache(styleLayer);
+            if (!sourceCache) continue;
+            const sourceId = makeFQID(styleLayer.source, styleLayer.scope);
+            let tiles = sourceTiles[sourceId];
+            if (!tiles) {
+                tiles = sourceTiles[sourceId] = sourceCache.getRenderableIds(true).map((id) => sourceCache.getTileByID(id));
+            }
+
+            // region.order (baked into replacementSource ahead of this pass) is only comparable
+            // to this position when both share the same layer ordering -- true unless terrain
+            // draping reorders layers relative to _mergedOrder, a pre-existing quirk legacy
+            // placement is equally exposed to.
+            const checkAgainstClipLayer = this.isLayerClipped(styleLayer);
+            styleLayer.placeSymbols(placementParameters, tiles, position, sourceCache, checkAgainstClipLayer);
+
+            for (const tile of tiles) {
+                const bucket = tile.getBucket(styleLayer) as SymbolBucket | undefined;
+                if (bucket && styleLayer.fqid === bucket.layerIds[0] && bucket.hasActiveFade()) hasActiveFade = true;
+            }
+        }
+
+        globalPlacement.finishPlacementRun(fadeDuration);
+
+        return hasActiveFade;
     }
 
     _releaseSymbolFadeTiles() {
-        for (const id in this._sourceCaches) {
-            this._sourceCaches[id].releaseSymbolFadeTiles();
+        for (const id in this._mergedSourceCaches) {
+            this._mergedSourceCaches[id]!.releaseSymbolFadeTiles();
         }
     }
 
     // Fragments and merging
 
-    addImport(importSpec: ImportSpecification, beforeId?: string | null): Promise<any> | void {
+    addImport(importSpec: ImportSpecification, beforeId?: string | null): Promise<unknown> {
         this._checkLoaded();
+
+        const reservedImportIds = new Set(['__proto__', 'constructor', 'prototype']);
+        if (reservedImportIds.has(importSpec.id)) {
+            this.fire(new ErrorEvent(new Error(`Import id can't be "${importSpec.id}".`)));
+            return Promise.resolve();
+        }
 
         const imports = this.stylesheet.imports = this.stylesheet.imports || [];
 
         const index = imports.findIndex(({id}) => id === importSpec.id);
         if (index !== -1) {
             this.fire(new ErrorEvent(new Error(`Import with id '${importSpec.id}' already exists in the map's style.`)));
-            return;
+            return Promise.resolve();
         }
 
         if (!beforeId) {
@@ -3898,15 +4942,15 @@ class Style extends Evented<MapEvents> {
             return this;
         }
 
-        if (importSpecification.url && importSpecification.url !== imports[index].url) {
+        if (importSpecification.url && importSpecification.url !== imports[index]!.url) {
             this.setImportUrl(importId, importSpecification.url);
         }
 
-        if (!deepEqual(importSpecification.config, imports[index].config)) {
-            this.setImportConfig(importId, importSpecification.config, importSpecification.data.schema);
+        if (!deepEqual(importSpecification.config, imports[index]!.config)) {
+            this.setImportConfig(importId, importSpecification.config, importSpecification.data!.schema);
         }
 
-        if (!deepEqual(importSpecification.data, imports[index].data)) {
+        if (!deepEqual(importSpecification.data, imports[index]!.data)) {
             this.setImportData(importId, importSpecification.data);
         }
 
@@ -3924,8 +4968,8 @@ class Style extends Evented<MapEvents> {
         const beforeIndex = this.getImportIndex(beforeId);
         if (beforeIndex === -1) return this;
 
-        const importSpec = imports[index];
-        const fragment = this.fragments[index];
+        const importSpec = imports[index]!;
+        const fragment = this.fragments[index]!;
 
         imports = imports.filter(({id}) => id !== importId);
 
@@ -3952,11 +4996,11 @@ class Style extends Evented<MapEvents> {
         const index = this.getImportIndex(importId);
         if (index === -1) return this;
 
-        imports[index].url = url;
+        imports[index]!.url = url;
 
         // Update related fragment
-        const fragment = this.fragments[index];
-        fragment.style = this._createFragmentStyle(imports[index]);
+        const fragment = this.fragments[index]!;
+        fragment.style = this._createFragmentStyle(imports[index]!);
 
         fragment.style.on('style.import.load', () => this.mergeAll());
         fragment.style.loadURL(url);
@@ -3973,13 +5017,13 @@ class Style extends Evented<MapEvents> {
 
         // Reload import from the URL if import data is unset
         if (!stylesheet) {
-            delete imports[index].data;
-            return this.setImportUrl(importId, imports[index].url);
+            delete imports[index]!.data;
+            return this.setImportUrl(importId, imports[index]!.url);
         }
 
         // Update related fragment
         const fragment = this.fragments[index];
-        fragment.style.setState(stylesheet);
+        fragment!.style.setState(stylesheet);
 
         this._reloadImports();
         return this;
@@ -3993,13 +5037,13 @@ class Style extends Evented<MapEvents> {
         if (index === -1) return this;
 
         if (config) {
-            imports[index].config = config;
+            imports[index]!.config = config;
         } else {
-            delete imports[index].config;
+            delete imports[index]!.config;
         }
 
         // Update related fragment
-        const fragment = this.fragments[index];
+        const fragment = this.fragments[index]!;
         if (importSchema && fragment.style.stylesheet) {
             fragment.style.stylesheet.schema = importSchema;
         }
@@ -4024,7 +5068,7 @@ class Style extends Evented<MapEvents> {
 
         // Update related fragment
         const fragment = this.fragments[index];
-        fragment.style._remove();
+        fragment!.style._remove();
         this.fragments.splice(index, 1);
 
         this._reloadImports();
@@ -4043,19 +5087,18 @@ class Style extends Evented<MapEvents> {
      * Return the style layer object with the given `id`.
      *
      * @param {string} id ID of the desired layer.
-     * @returns {?StyleLayer} A layer, if one with the given `id` exists.
+     * @returns {TypedStyleLayer} A layer, if one with the given `id` exists.
      */
-    getLayer(id: string): StyleLayer | null | undefined {
+    getLayer(id: string): TypedStyleLayer | null | undefined {
         return this._mergedLayers[id];
     }
 
     getSources(): Source[] {
-        const sources = [];
+        const sources: Source[] = [];
         for (const id in this._mergedOtherSourceCaches) {
             const sourceCache = this._mergedOtherSourceCaches[id];
             if (sourceCache) sources.push(sourceCache.getSource());
         }
-
         return sources;
     }
 
@@ -4069,7 +5112,7 @@ class Style extends Evented<MapEvents> {
         return sourceCache && sourceCache.getSource();
     }
 
-    getLayerSource(layer: StyleLayer): Source | null | undefined {
+    getLayerSource(layer: TypedStyleLayer): Source | null | undefined {
         const sourceCache = this.getLayerSourceCache(layer);
         return sourceCache && sourceCache.getSource();
     }
@@ -4079,11 +5122,16 @@ class Style extends Evented<MapEvents> {
         return this._mergedOtherSourceCaches[fqid];
     }
 
-    getLayerSourceCache(layer: StyleLayer): SourceCache | undefined {
-        const fqid = makeFQID(layer.source, layer.scope);
-        return layer.type === 'symbol' ?
-            this._mergedSymbolSourceCaches[fqid] :
-            this._mergedOtherSourceCaches[fqid];
+    getLayerSourceCache(layer: TypedStyleLayer): SourceCache | undefined {
+        const fqid = layer.sourceFqid!;
+        if (layer.type === 'symbol') return this._mergedSymbolSourceCaches[fqid];
+        if (layer.type === 'fill-extrusion') return this._mergedFillExtrusionSourceCaches[fqid] || this._mergedOtherSourceCaches[fqid];
+        // Layers using hd_road_coverage source-layer render from the HdRoadCoverage
+        // source cache (maxzoom=14) since coverage data only exists at z14.
+        if (layer.type === 'fill' && layer.sourceLayer === HD_ROAD_COVERAGE_SOURCE_LAYER && this._mergedHdRoadCoverageSourceCaches[fqid]) {
+            return this._mergedHdRoadCoverageSourceCaches[fqid];
+        }
+        return this._mergedOtherSourceCaches[fqid];
     }
 
     /**
@@ -4097,14 +5145,12 @@ class Style extends Evented<MapEvents> {
         if (fqid == null)
             return Object.values(this._mergedSourceCaches);
 
-        const sourceCaches = [];
-        if (this._mergedOtherSourceCaches[fqid]) {
-            sourceCaches.push(this._mergedOtherSourceCaches[fqid]);
-        }
-        if (this._mergedSymbolSourceCaches[fqid]) {
-            sourceCaches.push(this._mergedSymbolSourceCaches[fqid]);
-        }
-        return sourceCaches;
+        return [
+            this._mergedOtherSourceCaches[fqid],
+            this._mergedSymbolSourceCaches[fqid],
+            this._mergedFillExtrusionSourceCaches[fqid],
+            this._mergedHdRoadCoverageSourceCaches[fqid],
+        ].filter((sourceCache) => !!sourceCache);
     }
 
     updateSourceCaches() {
@@ -4128,82 +5174,48 @@ class Style extends Evented<MapEvents> {
         }
     }
 
-    // Callbacks from web workers
-
-    getImages(mapId: string, params: {
-        icons: Array<string>;
-        source: string;
-        scope: string;
-        tileID: OverscaledTileID;
-        type: string;
-    }, callback: Callback<{
-        [_: string]: StyleImage;
-    }>) {
-        this.imageManager.getImages(params.icons, params.scope, callback);
-
-        // Apply queued image changes before setting the tile's dependencies so that the tile
-        // is not reloaded unecessarily. Without this forced update the reload could happen in cases
-        // like this one:
-        // - icons contains "my-image"
-        // - imageManager.getImages(...) triggers `onstyleimagemissing`
-        // - the user adds "my-image" within the callback
-        // - addImage adds "my-image" to this._changes.changedImages
-        // - the next frame triggers a reload of this tile even though it already has the latest version
-        this._updateTilesForChangedImages();
-
-        const setDependencies = (sourceCache: SourceCache) => {
-            if (sourceCache) {
-                sourceCache.setDependencies(params.tileID.key, params.type, params.icons);
-            }
-        };
-        setDependencies(this._otherSourceCaches[params.source]);
-        setDependencies(this._symbolSourceCaches[params.source]);
+    getGlyphsUrl(): string | undefined {
+        return this.stylesheet.glyphs;
     }
 
-    rasterizeImages(mapId: string, params: {scope: string, imageTasks: {[_: string]: ImageIdWithOptions}}, callback: Callback<{[_: string]: RGBAImage}>) {
-        this.imageManager.rasterizeImages(params, callback);
-    }
-
-    getGlyphs(mapId: string, params: {
-        stacks: {
-            [_: string]: Array<number>;
-        };
-        scope: string;
-    }, callback: Callback<{
-        [_: string]: {
-            glyphs: {
-                [_: number]: StyleGlyph | null | undefined;
-            };
-            ascender?: number;
-            descender?: number;
-        };
-    }>) {
-        this.glyphManager.getGlyphs(params.stacks, params.scope, callback);
-    }
-
-    getResource(mapId: string, params: RequestParameters, callback: ResponseCallback<any>): Cancelable {
-        return makeRequest(params, callback);
+    setGlyphsUrl(url: string) {
+        this.stylesheet.glyphs = url;
+        if (url === this.glyphManager.url) return;
+        this.glyphManager.setURL(url);
+        // Lay out the symbols of loaded tiles again with the new glyphs.
+        for (const id in this._mergedSymbolSourceCaches) {
+            this._mergedSymbolSourceCaches[id]!.reload();
+        }
     }
 
     getOwnSourceCache(source: string): SourceCache | undefined {
         return this._otherSourceCaches[source];
     }
 
-    getOwnLayerSourceCache(layer: StyleLayer): SourceCache | undefined {
-        return layer.type === 'symbol' ?
-            this._symbolSourceCaches[layer.source] :
-            this._otherSourceCaches[layer.source];
+    getOwnLayerSourceCache(layer: TypedStyleLayer): SourceCache | undefined {
+        if (layer.type === 'symbol') return this._symbolSourceCaches[layer.source];
+        if (layer.type === 'fill-extrusion') return this._fillExtrusionSourceCaches[layer.source] || this._otherSourceCaches[layer.source];
+        return this._otherSourceCaches[layer.source];
     }
 
     getOwnSourceCaches(source: string): Array<SourceCache> {
-        const sourceCaches = [];
-        if (this._otherSourceCaches[source]) {
-            sourceCaches.push(this._otherSourceCaches[source]);
+        return [
+            this._otherSourceCaches[source],
+            this._symbolSourceCaches[source],
+            this._fillExtrusionSourceCaches[source],
+            this._hdCoverage && this._hdCoverage.coverageSourceCaches[source],
+        ].filter((sourceCache) => !!sourceCache);
+    }
+
+    // Returns true if HD module isn't loaded yet and the layer needs a coverage source
+    // cache — signals _load() to retry setup after prepareHD() resolves.
+    _updateHdCoverageSourceCache(layer: TypedStyleLayer): boolean {
+        if (!HD.HdCoverageState || !HD.updateHdCoverageSourceCache) {
+            return layer.type === 'fill' && layer.sourceLayer === HD_ROAD_COVERAGE_SOURCE_LAYER;
         }
-        if (this._symbolSourceCaches[source]) {
-            sourceCaches.push(this._symbolSourceCaches[source]);
-        }
-        return sourceCaches;
+        if (!this._hdCoverage) this._hdCoverage = new HD.HdCoverageState();
+        HD.updateHdCoverageSourceCache(this, this._hdCoverage, layer);
+        return false;
     }
 
     _isSourceCacheLoaded(source: string): boolean {
@@ -4219,21 +5231,14 @@ class Style extends Evented<MapEvents> {
         return this._has3DLayers;
     }
 
-    hasSymbolLayers(): boolean {
-        return this._hasSymbolLayers;
-    }
-
-    hasCircleLayers(): boolean {
-        return this._hasCircleLayers;
-    }
-
-    isLayerClipped(layer: StyleLayer, source?: Source | null): boolean {
+    isLayerClipped(layer: TypedStyleLayer, source?: Source | null): boolean {
         // fill-extrusions can be conflated by landmarks.
-        if (!this._clipLayerPresent && layer.type !== 'fill-extrusion') return false;
-        const isFillExtrusion = layer.type === 'fill-extrusion' && layer.sourceLayer === 'building';
+        if (!this._clipLayerPresent && layer.type !== 'fill-extrusion' && layer.type !== 'building') return false;
 
-        if (layer.is3D()) {
-            if (isFillExtrusion || (!!source && source.type === 'batched-model')) return true;
+        const isFillExtrusion = layer.type === 'fill-extrusion' && (layer.sourceLayer === 'building' || layer.sourceLayer === 'procedural_buildings');
+        const isBuilding = layer.type === 'building';
+        if (layer.is3D(!!this.terrain)) {
+            if (isFillExtrusion || isBuilding || (!!source && source.type === 'batched-model')) return true;
             if (layer.type === 'model') {
                 return true;
             }
@@ -4245,12 +5250,23 @@ class Style extends Evented<MapEvents> {
     }
 
     _clearWorkerCaches() {
-        // @ts-expect-error - TS2554 - Expected 2-3 arguments, but got 1.
         this.dispatcher.broadcast('clearCaches');
+    }
+
+    /**
+     * Returns the Bill of Materials (BOM) for this style, containing information
+     * about all styles and tilesets used by this style and its imports.
+     *
+     * @private
+     * @returns {StyleBOM} Array of BOM entries with style URLs, tileset URLs, and modified dates.
+     */
+    getBOMObject(): StyleBOM {
+        return StyleBOMUtils.getBOMObject(this);
     }
 
     destroy() {
         this._clearWorkerCaches();
+        this.imageManager.imageAtlasCache.clear();
         this.fragments.forEach(fragment => {
             fragment.style._remove();
         });
@@ -4259,10 +5275,83 @@ class Style extends Evented<MapEvents> {
             delete this.stylesheet.terrain;
         }
     }
-}
 
-Style.getSourceType = getSourceType;
-Style.setSourceType = setSourceType;
-Style.registerForPluginStateChange = registerForPluginStateChange;
+    // Callbacks from web workers
+
+    async getImages(mapId: undefined, params: MainInbox['getImages']['params']): Promise<MainInbox['getImages']['result']> {
+        const resultPromise = new Promise<MainInbox['getImages']['result']>((resolve, reject) => {
+            this.imageManager.getImages(params.icons.concat(params.patterns), params.scope, (err, result) => {
+                if (err) reject(err);
+                else resolve(result!);
+            });
+        });
+
+        // Apply queued image changes before setting the tile's dependencies so that the tile
+        // is not reloaded unecessarily. Without this forced update the reload could happen in cases
+        // like this one:
+        // - icons contains "my-image"
+        // - imageManager.getImages(...) triggers `onstyleimagemissing`
+        // - the user adds "my-image" within the callback
+        // - addImage adds "my-image" to this._changes.changedImages
+        // - the next frame triggers a reload of this tile even though it already has the latest version
+        this._updateTilesForChangedImages();
+
+        const iconDeps = params.icons.map(id => ImageId.toString(id));
+        const patternDeps = params.patterns.map(id => ImageId.toString(id));
+        const setDependencies = (sourceCache: SourceCache) => {
+            if (sourceCache) {
+                sourceCache.setDependencies(params.tileID.key, 'icons', iconDeps);
+                sourceCache.setDependencies(params.tileID.key, 'patterns', patternDeps);
+            }
+        };
+
+        const fqid = makeFQID(params.source, params.scope);
+        setDependencies(this._mergedOtherSourceCaches[fqid]!);
+        setDependencies(this._mergedSymbolSourceCaches[fqid]!);
+
+        if (params.icons.some(id => id.iconsetId) || params.patterns.some(id => id.iconsetId)) {
+            // If the image is an iconset, we need another render cycle
+            // to mark the raster-array tiles as used so we will
+            // request them during Style#updateImageProviders
+            this.fire(new Event('data', {dataType: 'style'}));
+        }
+
+        return resultPromise;
+    }
+
+    async rasterizeImages(mapId: undefined, params: MainInbox['rasterizeImages']['params']): Promise<MainInbox['rasterizeImages']['result']> {
+        return new Promise((resolve, reject) => {
+            this.imageManager.rasterizeImages(params, (err, result) => {
+                if (err) reject(err);
+                else resolve(result!);
+            });
+        });
+    }
+
+    // eslint-disable-next-line @typescript-eslint/require-await
+    async checkAtlasCache(mapId: undefined, params: MainInbox['checkAtlasCache']['params']): Promise<MainInbox['checkAtlasCache']['result']> {
+        // Check if we have a cached atlas matching this descriptor
+        const cachedAtlas = this.imageManager.imageAtlasCache.findCachedAtlas(params.descriptor);
+
+        if (cachedAtlas && cachedAtlas.contentDescriptor) {
+            return {
+                iconPositions: cachedAtlas.iconPositions,
+                patternPositions: cachedAtlas.patternPositions,
+                sourceHash: cachedAtlas.contentDescriptor.hash
+            };
+        }
+
+        return null;
+    }
+
+    async getGlyphs(mapId: undefined, params: MainInbox['getGlyphs']['params']): Promise<MainInbox['getGlyphs']['result']> {
+        return new Promise((resolve, reject) => {
+            this.glyphManager.getGlyphs(params.stacks, (err, result) => {
+                if (err) reject(err);
+                else resolve(result!);
+            });
+        });
+    }
+}
 
 export default Style;

@@ -1,8 +1,11 @@
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-nocheck
 import {vi, describe, test, expect, createStyleJSON, waitFor, doneAsync} from '../../../test/util/vitest';
 import Style from '../../../src/style/style';
 import {getPNGResponse, mockFetch} from '../../util/network';
-import {StubMap} from './utils';
+import {StubMap, newStubStyle} from './utils';
+
+import type MapboxMap from '../../../src/ui/map';
 
 describe('Style', () => {
     describe('Sprite', () => {
@@ -15,7 +18,8 @@ describe('Style', () => {
 
                 const map = new StubMap();
                 const transformSpy = vi.spyOn(map._requestManager, 'transformRequest');
-                const style = new Style(map as any);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+                const style = new Style(map as MapboxMap);
 
                 style.loadJSON(Object.assign(createStyleJSON(), {
                     "sprite": "http://example.com/sprites/bright-v8"
@@ -32,6 +36,30 @@ describe('Style', () => {
                 await waitFor(style, "data");
             });
 
+            test('requests the sprite before the sources, ahead of style processing', async () => {
+                mockFetch({
+                    'http://example.com/source.json': () => new Response(JSON.stringify({tiles: ['http://example.com/{z}/{x}/{y}.pbf']})),
+                    'http://example.com/sprite.json': () => new Response(JSON.stringify({})),
+                    'http://example.com/sprite.png': async () => new Response(await getPNGResponse())
+                });
+
+                const {style} = newStubStyle();
+                const transformSpy = vi.spyOn(style.map._requestManager, 'transformRequest');
+
+                style.loadJSON({
+                    "version": 8,
+                    "sprite": "http://example.com/sprite",
+                    "sources": {"vector": {"type": "vector", "url": "http://example.com/source.json"}},
+                    "layers": []
+                });
+
+                await waitFor(style, 'style.load');
+
+                const types = transformSpy.mock.calls.map(call => call[1]);
+                expect(types.indexOf('SpriteJSON')).toEqual(0);
+                expect(types.indexOf('Source')).toBeGreaterThan(0);
+            });
+
             test('fires "data" when the sprite finishes loading', async () => {
                 const {wait, withAsync} = doneAsync();
                 mockFetch({
@@ -39,7 +67,8 @@ describe('Style', () => {
                     'http://example.com/sprite.png': async () => new Response(await getPNGResponse())
                 });
 
-                const style = new Style(new StubMap() as any);
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+                const style = new Style(new StubMap() as MapboxMap);
 
                 style.loadJSON({
                     "version": 8,
@@ -50,12 +79,15 @@ describe('Style', () => {
 
                 style.once('error', () => expect.unreachable());
                 style.once('data', withAsync((e, doneRef) => {
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(e.target).toBe(style);
+                    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
                     expect(e.dataType).toEqual('style');
 
                     style.once('data', (e) => {
                         expect(e.target).toBe(style);
                         expect(e.dataType).toEqual('style');
+                        // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
                         doneRef.resolve();
                     });
                 }));

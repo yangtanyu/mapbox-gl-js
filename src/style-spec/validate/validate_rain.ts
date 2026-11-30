@@ -1,31 +1,42 @@
 import {default as ValidationError, ValidationWarning} from '../error/validation_error';
 import validate from './validate';
-import getType from '../util/get_type';
+import {getType, isObject} from '../util/get_type';
+import {TRANSITION_KEY_RE} from '../util/properties';
 
-import type {ValidationOptions} from './validate';
+import type {StyleReference} from '../reference/latest';
+import type {StyleSpecification} from '../types';
+import type {StylePropertySpecification} from '../style-spec';
 
-export default function validateRain(options: ValidationOptions): Array<ValidationError> {
+type RainValidatorOptions = {
+    key: string;
+    value: unknown;
+    style: Partial<StyleSpecification>;
+    styleSpec: StyleReference;
+};
+
+export default function validateRain(options: RainValidatorOptions): ValidationError[] {
     const rain = options.value;
     const style = options.style;
     const styleSpec = options.styleSpec;
-    const rainSpec = styleSpec.rain;
-    let errors = [];
+    const rainSpec = styleSpec.rain as Record<PropertyKey, StylePropertySpecification>;
 
-    const rootType = getType(rain);
     if (rain === undefined) {
-        return errors;
-    } else if (rootType !== 'object') {
-        errors = errors.concat([new ValidationError('rain', rain, `object expected, ${rootType} found`)]);
-        return errors;
+        return [];
     }
 
-    for (const key in rain) {
-        const transitionMatch = key.match(/^(.*)-transition$/);
+    if (!isObject(rain)) {
+        return [new ValidationError('rain', rain, `object expected, ${getType(rain)} found`)];
+    }
 
-        if (transitionMatch && rainSpec[transitionMatch[1]] && rainSpec[transitionMatch[1]].transition) {
+    let errors: ValidationError[] = [];
+    for (const key in rain) {
+        const transitionMatch = key.match(TRANSITION_KEY_RE);
+
+        if (transitionMatch && rainSpec[transitionMatch[1]!] && rainSpec[transitionMatch[1]!]!.transition) {
             errors = errors.concat(validate({
                 key,
                 value: rain[key],
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                 valueSpec: styleSpec.transition,
                 style,
                 styleSpec
@@ -34,6 +45,7 @@ export default function validateRain(options: ValidationOptions): Array<Validati
             errors = errors.concat(validate({
                 key,
                 value: rain[key],
+
                 valueSpec: rainSpec[key],
                 style,
                 styleSpec

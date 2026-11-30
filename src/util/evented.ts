@@ -1,4 +1,3 @@
-import {extend} from './util';
 
 export type EventData = object;
 
@@ -7,7 +6,7 @@ export class Event<R extends EventRegistry = EventRegistry, T extends keyof R = 
     readonly type: T;
 
     constructor(type: T, ...eventData: R[T] extends void ? [] : [R[T]]) {
-        extend(this, eventData[0] || {});
+        Object.assign(this, eventData[0] || {});
         this.type = type;
     }
 }
@@ -19,8 +18,9 @@ interface ErrorLike {
 export class ErrorEvent extends Event<EventRegistry, 'error'> {
     error: ErrorLike;
 
-    constructor(error: ErrorLike, data: EventData = {} as EventData) {
-        super('error', extend({error}, data));
+    constructor(error: ErrorLike, data: EventData = {}) {
+        super('error', {error, ...data});
+        this.error = error;
     }
 }
 
@@ -28,6 +28,11 @@ export class ErrorEvent extends Event<EventRegistry, 'error'> {
  * Utility type that represents a registry of events. Maps event type to an event data object.
  */
 type EventRegistry = Record<string, EventData | void>;
+
+type EventedParent = {
+    fire: (event: Event) => unknown;
+    listens: (type: string) => boolean;
+};
 
 /**
  * Utility type that maps event type to an event object.
@@ -41,20 +46,20 @@ export type EventOf<R extends EventRegistry, T extends keyof R, Target = unknown
 
 type Listener<R extends EventRegistry, T extends keyof R, Target = unknown> = (event: EventOf<R, T, Target>) => void;
 
-type Listeners<R extends EventRegistry, Target = unknown> = {
-    [T in keyof R]?: Array<Listener<R, T, Target>>;
+type Listeners<R extends EventRegistry> = {
+    [T in keyof R]?: Array<Listener<R, T, never>>;
 };
 
-function _addEventListener<R extends EventRegistry, T extends keyof R>(type: T, listener: Listener<R, T, Evented<R>>, listenerList: Listeners<R>) {
-    const listenerExists = listenerList[type] && listenerList[type].indexOf(listener) !== -1;
+function _addEventListener<R extends EventRegistry, T extends keyof R>(type: T, listener: Listener<R, T, never>, listenerList: Listeners<R>) {
+    const listenerExists = listenerList[type] && listenerList[type].includes(listener);
     if (!listenerExists) {
         listenerList[type] = listenerList[type] || [];
         listenerList[type].push(listener);
     }
 }
 
-function _removeEventListener<R extends EventRegistry, T extends keyof R>(type: T, listener: Listener<R, T, Evented<R>>, listenerList: Listeners<R>) {
-    if (listenerList && listenerList[type]) {
+function _removeEventListener<R extends EventRegistry, T extends keyof R>(type: T, listener: Listener<R, T, never>, listenerList: Listeners<R>) {
+    if (listenerList[type]) {
         const index = listenerList[type].indexOf(listener);
         if (index !== -1) {
             listenerList[type].splice(index, 1);
@@ -72,9 +77,9 @@ function _removeEventListener<R extends EventRegistry, T extends keyof R>(type: 
  * @mixin Evented
  */
 export class Evented<R extends EventRegistry = EventRegistry> {
-    _listeners: Listeners<R>;
-    _oneTimeListeners: Listeners<R>;
-    _eventedParent?: Evented;
+    _listeners: Listeners<R> = {};
+    _oneTimeListeners: Listeners<R> = {};
+    _eventedParent?: EventedParent | null;
     _eventedParentData?: EventData | (() => EventData);
 
     /**
@@ -86,8 +91,7 @@ export class Evented<R extends EventRegistry = EventRegistry> {
      *   extended with `target` and `type` properties.
      * @returns {Object} Returns itself to allow for method chaining.
      */
-    on<T extends keyof R | (string & {})>(type: T, listener: Listener<R, T, this>): this {
-        this._listeners = this._listeners || {};
+    on<T extends keyof R |(string & {})>(type: T, listener: Listener<R, T, this>): this {
         _addEventListener(type, listener, this._listeners);
 
         return this;
@@ -100,7 +104,7 @@ export class Evented<R extends EventRegistry = EventRegistry> {
      * @param {Function} listener The listener function to remove.
      * @returns {Object} Returns itself to allow for method chaining.
      */
-    off<T extends keyof R | (string & {})>(type: T, listener: Listener<R, T, this>): this {
+    off<T extends keyof R |(string & {})>(type: T, listener: Listener<R, T, this>): this {
         _removeEventListener(type, listener, this._listeners);
         _removeEventListener(type, listener, this._oneTimeListeners);
 
@@ -119,12 +123,13 @@ export class Evented<R extends EventRegistry = EventRegistry> {
      */
     once<T extends keyof R | (string & {})>(type: T): Promise<EventOf<R, T, this>>;
     once<T extends keyof R | (string & {})>(type: T, listener: Listener<R, T, this>): this;
-    once<T extends keyof R | (string & {})>(type: T, listener?: Listener<R, T, this>): this | Promise<EventOf<R, T, this>> {
+    once<T extends keyof R |(string & {})>(type: T, listener?: Listener<R, T, this>): this | Promise<EventOf<R, T, this>> {
         if (!listener) {
-            return new Promise((resolve) => this.once(type, resolve as Listener<R, T, this>));
+            return new Promise((resolve) => {
+                this.once(type, resolve as Listener<R, T, this>);
+            });
         }
 
-        this._oneTimeListeners = this._oneTimeListeners || {};
         _addEventListener(type, listener, this._oneTimeListeners);
 
         return this;
@@ -133,10 +138,11 @@ export class Evented<R extends EventRegistry = EventRegistry> {
     fire<T extends keyof R | (string & {})>(event: Event<R, T>): this;
     fire<T extends keyof R | (string & {})>(type: T, eventData?: R[T]): this;
     fire(event: ErrorEvent): this;
-    fire<T extends keyof R | (string & {})>(e: Event<R, T> | T, eventData?: R[T]): this {
+    fire<T extends keyof R |(string & {})>(e: Event<R, T> | T, eventData?: R[T]): this {
         // Compatibility with (type: string, properties: Object) signature from previous versions.
         // See https://github.com/mapbox/mapbox-gl-js/issues/6522,
         //     https://github.com/mapbox/mapbox-gl-draw/issues/766
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- needed for conditional type narrowing
         const event = typeof e === 'string' ? new Event(e, eventData as R[T] extends void ? [] : [R[T]]) : (e as Event<R, T>);
         const type = event.type;
 
@@ -144,25 +150,26 @@ export class Evented<R extends EventRegistry = EventRegistry> {
             event.target = this;
 
             // make sure adding or removing listeners inside other listeners won't cause an infinite loop
-            const listeners = this._listeners && this._listeners[type] ? this._listeners[type].slice() : [];
+            const listeners = this._listeners[type] ? this._listeners[type].slice() : [];
 
             for (const listener of listeners) {
-                listener.call(this, event);
+                listener.call(this, event as EventOf<R, T, never>);
             }
 
-            const oneTimeListeners = this._oneTimeListeners && this._oneTimeListeners[type] ? this._oneTimeListeners[type].slice() : [];
+            const oneTimeListeners = this._oneTimeListeners[type] ? this._oneTimeListeners[type].slice() : [];
             for (const listener of oneTimeListeners) {
                 _removeEventListener(type, listener, this._oneTimeListeners);
-                listener.call(this, event);
+                listener.call(this, event as EventOf<R, T, never>);
             }
 
             const parent = this._eventedParent;
             if (parent) {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                 const eventedParentData = typeof this._eventedParentData === 'function' ?
                     this._eventedParentData() :
                     this._eventedParentData;
 
-                extend(event, eventedParentData);
+                Object.assign(event, eventedParentData);
                 parent.fire(event as Event);
             }
 
@@ -182,10 +189,10 @@ export class Evented<R extends EventRegistry = EventRegistry> {
      * @returns {boolean} Returns `true` if there is at least one registered listener for specified event type, `false` otherwise.
      * @private
      */
-    listens<T extends keyof R | (string & {})>(type: T): boolean {
+    listens<T extends keyof R |(string & {})>(type: T): boolean {
         return !!(
-            (this._listeners && this._listeners[type] && this._listeners[type].length > 0) ||
-            (this._oneTimeListeners && this._oneTimeListeners[type] && this._oneTimeListeners[type].length > 0) ||
+            (this._listeners[type] && this._listeners[type].length > 0) ||
+            (this._oneTimeListeners[type] && this._oneTimeListeners[type].length > 0) ||
             (this._eventedParent && this._eventedParent.listens(type as string))
         );
     }
@@ -196,7 +203,7 @@ export class Evented<R extends EventRegistry = EventRegistry> {
      * @returns {Object} `this`
      * @private
      */
-    setEventedParent(parent?: Evented, data?: EventData | (() => EventData)): this {
+    setEventedParent(parent?: EventedParent | null, data?: EventData | (() => EventData)): this {
         this._eventedParent = parent;
         this._eventedParentData = data;
 

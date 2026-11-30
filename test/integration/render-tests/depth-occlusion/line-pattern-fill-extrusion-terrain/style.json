@@ -4,7 +4,10 @@
     "test": {
       "height": 256,
       "width": 256,
-      "operations": []
+      "operations": [],
+      "skip-test": [
+        {"platform-tag-contains": "native", "reason": "not-implemented: fill extrusion hidden on terrain opening in gl-native"}
+      ]
     }
   },
   "terrain": {
@@ -147,7 +150,7 @@
       }
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "pitch": 60,
   "zoom": 18,
   "layers": [
@@ -156,7 +159,7 @@
       "type": "line",
       "source": "line",
       "paint": {
-        "line-pattern": "generic_icon",
+        "line-pattern": "information",
         "line-width": 20.0,
         "line-occlusion-opacity": 0.15
       }
@@ -169,7 +172,7 @@
         "line-z-offset": 20
       },
       "paint": {
-        "line-pattern": "generic_icon",
+        "line-pattern": "information",
         "line-width": 20.0,
         "line-occlusion-opacity": 0.25
       }

@@ -1,11 +1,63 @@
 import StyleLayer from '../style_layer';
-import assert from 'assert';
+import assert from '../../style-spec/util/assert';
 
-import type MercatorCoordinate from '../../geo/mercator_coordinate';
 import type {Map} from '../../ui/map';
-import type {ValidationErrors} from '../validate_style';
+import type {ValidationError, ValidationErrors} from '../validate_style';
 import type {ProjectionSpecification} from '../../style-spec/types';
 import type SourceCache from '../../source/source_cache';
+
+/**
+ * Camera parameters passed to {@link CustomLayerInterface#render} and
+ * {@link CustomLayerInterface#prerender} as the 8th argument on every call.
+ *
+ * The camera comes as a separate view and projection matrix, which the combined
+ * `matrix` argument cannot provide. Both are column-major, 16 elements, double precision.
+ * Convert to `Float32Array` before uploading. One object is built per frame and
+ * shared by every custom layer in that frame. Do not mutate it or keep it across frames.
+ *
+ * World space depends on the projection. In mercator, x and y are mercator pixels
+ * (`MercatorCoordinate * 512 * 2^zoom`) and z is meters. `matrix` takes `MercatorCoordinate`
+ * in `[0, 1]` instead, so `matrix` equals `projectionMatrix * viewMatrix` scaled by
+ * `512 * 2^zoom` on x and y and by `512 * 2^zoom / pixelsPerMeter` on z. In globe, world
+ * space is a sphere of radius `8192 / (2 * PI)` at the origin with
+ * `x = cos(lat) * sin(lng) * R`, `y = -sin(lat) * R`, `z = cos(lat) * cos(lng) * R`.
+ * This is not the geodetic ECEF axis order.
+ *
+ * @typedef {Object} CustomLayerRenderParameters
+ * @property {Float64Array} projectionMatrix Camera-to-clip. `projectionMatrix * viewMatrix` is world-to-clip.
+ * @property {Float64Array} viewMatrix World-to-camera, in the world space above.
+ * @property {[number, number, number, number] | null} globeClippingPlane Globe horizon plane `[nx, ny, nz, d]` in globe world
+ *   space, unit normal. A point `p` faces the camera when `n * p + d >= 0`. `null` outside globe.
+ * @property {[number, number] | null} globeCenterInScreenPixels Globe center as `[x, y]` in CSS pixels of the
+ *   map container, origin top-left. Under pitch it moves away from the view center. `null` outside globe.
+ */
+export type CustomLayerRenderParameters = {
+    /** Camera-to-clip. `projectionMatrix * viewMatrix` is world-to-clip. */
+    projectionMatrix: Float64Array;
+
+    /**
+     * World-to-camera. In mercator, x and y are mercator pixels
+     * (`MercatorCoordinate * 512 * 2^zoom`) and z is meters. In globe, world space is a
+     * sphere of radius `8192 / (2 * PI)` with `x = cos(lat) * sin(lng) * R`,
+     * `y = -sin(lat) * R`, `z = cos(lat) * cos(lng) * R`.
+     */
+    viewMatrix: Float64Array;
+
+    /**
+     * Globe horizon plane `[nx, ny, nz, d]` in globe world space, unit normal.
+     * A point `p` faces the camera when `n * p + d >= 0`.
+     * `null` outside globe.
+     */
+    globeClippingPlane: readonly [number, number, number, number] | null;
+
+    /**
+     * Globe center as `[x, y]` in CSS pixels of the map container, origin top-left.
+     * Under pitch the camera orbits the surface point under the view center, so the
+     * globe center moves away from it.
+     * `null` outside globe.
+     */
+    globeCenterInScreenPixels: readonly [number, number] | null;
+};
 
 type CustomLayerRenderMethod = (
     gl: WebGL2RenderingContext,
@@ -15,7 +67,10 @@ type CustomLayerRenderMethod = (
     projectionToMercatorTransition?: number,
     centerInMercator?: Array<number>,
     pixelsPerMeterRatio?: number,
+    renderParameters?: CustomLayerRenderParameters,
 ) => void;
+
+export type CustomLayerRenderEmissiveMode = undefined | 'dual-source-blending' | 'mrt' | 'mrt-rgba';
 
 /**
  * Interface for custom style layers. This is a specification for
@@ -39,6 +94,7 @@ type CustomLayerRenderMethod = (
  * @property {string} id A unique layer id.
  * @property {string} type The layer's type. Must be `"custom"`.
  * @property {string} renderingMode Either `"2d"` or `"3d"`. Defaults to `"2d"`.
+ * @property {boolean} wrapTileId If `renderWorldCopies` is enabled `renderToTile` of the custom layer method will be called with different `x` value of the tile rendered on different copies of the world unless `wrapTileId` is set to `true`. Defaults to `false`.
  * @example
  * // Custom layer implemented as ES6 class
  * class NullIslandLayer {
@@ -84,6 +140,96 @@ type CustomLayerRenderMethod = (
  * map.on('load', () => {
  *     map.addLayer(new NullIslandLayer());
  * });
+ * @example
+ * // Custom layer that implements `supportsEmissiveMode` and renders draped over terrain/globe.
+ * // A separate shader variant is compiled per `emissiveMode` so the fragment shader can declare
+ * // the right outputs for whichever mode `renderToTile` is called with.
+ * class EmissiveTriangleLayer {
+ *     constructor() {
+ *         this.id = 'emissive-triangle';
+ *         this.type = 'custom';
+ *         this.renderingMode = '3d';
+ *     }
+ *
+ *     supportsEmissiveMode(emissiveMode) {
+ *         // This layer's shaders declare an appropriate output for every mode.
+ *         return true;
+ *     }
+ *
+ *     onAdd(map, gl) {
+ *         this.programs = {
+ *             base: this._createProgram(gl, []),
+ *             'mrt': this._createProgram(gl, ['EMISSIVE_MODE_MRT']),
+ *             'mrt-rgba': this._createProgram(gl, ['EMISSIVE_MODE_MRT_RGBA'])
+ *         };
+ *
+ *         const verts = new Float32Array([0, 0.5, 0.5, -0.5, -0.5, -0.5]);
+ *         this.vertexBuffer = gl.createBuffer();
+ *         gl.bindBuffer(gl.ARRAY_BUFFER, this.vertexBuffer);
+ *         gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+ *     }
+ *
+ *     _createProgram(gl, defines) {
+ *         // `#version 300 es` is required so the fragment shader can declare a second,
+ *         // location-1 output for the 'mrt' / 'mrt-rgba' modes.
+ *         const defineBlock = defines.map((d) => `#define ${d}`).join('\n');
+ *
+ *         const vertexSource = `#version 300 es
+ *         ${defineBlock}
+ *         in vec2 aPos;
+ *         void main() {
+ *             gl_Position = vec4(aPos, 1.0, 1.0);
+ *         }`;
+ *
+ *         const fragmentSource = `#version 300 es
+ *         ${defineBlock}
+ *         precision highp float;
+ *         layout(location = 0) out vec4 glFragColor;
+ *         #if defined(EMISSIVE_MODE_MRT) || defined(EMISSIVE_MODE_MRT_RGBA)
+ *         layout(location = 1) out vec4 out_Target1;
+ *         #endif
+ *         void main() {
+ *             // Fully emissive, semi-transparent green triangle, written premultiplied.
+ *             vec4 col_rgba = vec4(0.0, 0.5, 0.0, 0.5);
+ *             glFragColor = vec4(col_rgba.rgb * col_rgba.a, col_rgba.a);
+ *
+ *             #ifdef EMISSIVE_MODE_MRT_RGBA
+ *             out_Target1 = glFragColor;
+ *             #endif
+ *
+ *             #ifdef EMISSIVE_MODE_MRT
+ *             out_Target1 = vec4(glFragColor.a, 0.0, 0.0, glFragColor.a);
+ *             #endif
+ *         }`;
+ *
+ *         const vertexShader = gl.createShader(gl.VERTEX_SHADER);
+ *         gl.shaderSource(vertexShader, vertexSource);
+ *         gl.compileShader(vertexShader);
+ *         const fragmentShader = gl.createShader(gl.FRAGMENT_SHADER);
+ *         gl.shaderSource(fragmentShader, fragmentSource);
+ *         gl.compileShader(fragmentShader);
+ *
+ *         const program = gl.createProgram();
+ *         gl.attachShader(program, vertexShader);
+ *         gl.attachShader(program, fragmentShader);
+ *         gl.linkProgram(program);
+ *         program.aPos = gl.getAttribLocation(program, 'aPos');
+ *         return program;
+ *     }
+ *
+ *     renderToTile(gl, tileId, emissiveMode) {
+ *         // `undefined` and `'dual-source-blending'` both read emissive strength from the
+ *         // regular color output's alpha channel, so they share the plain `base` program.
+ *         const program = this.programs[emissiveMode] || this.programs.base;
+ *         gl.useProgram(program);
+ *         gl.bindBuffer(gl.ARRAY_BUFFER, this.vertexBuffer);
+ *         gl.enableVertexAttribArray(program.aPos);
+ *         gl.vertexAttribPointer(program.aPos, 2, gl.FLOAT, false, 0, 0);
+ *         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 3);
+ *     }
+ *
+ *     render() {}
+ * }
  * @see [Example: Add a custom style layer](https://docs.mapbox.com/mapbox-gl-js/example/custom-style-layer/)
  * @see [Example: Add a 3D model](https://docs.mapbox.com/mapbox-gl-js/example/add-3d-model/)
  */
@@ -126,8 +272,14 @@ type CustomLayerRenderMethod = (
  * coordinates to gl coordinates. The mercator coordinate `[0, 0]` represents the
  * top left corner of the mercator world and `[1, 1]` represents the bottom right corner. When
  * the `renderingMode` is `"3d"`, the z coordinate is conformal. A box with identical x, y, and z
- * lengths in mercator units would be rendered as a cube. {@link MercatorCoordinate}.fromLngLat
+ * lengths in mercator units would be rendered as a cube. {@link MercatorCoordinate#fromLngLat}
  * can be used to project a `LngLat` to a mercator coordinate.
+ * @param {ProjectionSpecification} [projection] The active projection. Only passed when the active projection is `globe`.
+ * @param {Array<number>} [projectionToMercatorMatrix] Matrix that converts from the globe's coordinate space to mercator. Only passed when the active projection is `globe`.
+ * @param {number} [projectionToMercatorTransition] Globe-to-mercator transition factor in `[0, 1]`. Only passed when the active projection is `globe`.
+ * @param {Array<number>} [centerInMercator] The map center as a mercator coordinate `[x, y]` in `[0, 1]`. Only passed when the active projection is `globe`.
+ * @param {number} [pixelsPerMeterRatio] Ratio of pixels-per-meter in the active projection relative to mercator. Only passed when the active projection is `globe`.
+ * @param {CustomLayerRenderParameters} [renderParameters] Separate view and projection matrices plus globe horizon data. Passed on every call; optional in the type only because it follows the globe-only parameters.
  */
 
 /**
@@ -155,17 +307,65 @@ type CustomLayerRenderMethod = (
  * coordinates to gl coordinates. The spherical mercator coordinate `[0, 0]` represents the
  * top left corner of the mercator world and `[1, 1]` represents the bottom right corner. When
  * the `renderingMode` is `"3d"`, the z coordinate is conformal. A box with identical x, y, and z
- * lengths in mercator units would be rendered as a cube. {@link MercatorCoordinate}.fromLngLat
+ * lengths in mercator units would be rendered as a cube. {@link MercatorCoordinate#fromLngLat}
  * can be used to project a `LngLat` to a mercator coordinate.
+ * @param {ProjectionSpecification} [projection] The active projection. Only passed when the active projection is `globe`.
+ * @param {Array<number>} [projectionToMercatorMatrix] Matrix that converts from the globe's coordinate space to mercator. Only passed when the active projection is `globe`.
+ * @param {number} [projectionToMercatorTransition] Globe-to-mercator transition factor in `[0, 1]`. Only passed when the active projection is `globe`.
+ * @param {Array<number>} [centerInMercator] The map center as a mercator coordinate `[x, y]` in `[0, 1]`. Only passed when the active projection is `globe`.
+ * @param {number} [pixelsPerMeterRatio] Ratio of pixels-per-meter in the active projection relative to mercator. Only passed when the active projection is `globe`.
+ * @param {CustomLayerRenderParameters} [renderParameters] Separate view and projection matrices plus globe horizon data. Passed on every call; optional in the type only because it follows the globe-only parameters.
+ */
+
+/**
+ * Optional method used to determine whether `renderToTile` writes an appropriate emissive
+ * output for a given `emissiveMode` (see {@link CustomLayerInterface#renderToTile}). It is
+ * called immediately before `renderToTile` whenever the map's compositing pipeline is tracking
+ * per-fragment emissive contribution (`emissiveMode` `'mrt'` or `'mrt-rgba'`). If it is not
+ * implemented, or returns `false` for a given mode, the layer is treated as emitting no light
+ * of its own for that mode.
+ *
+ * @function
+ * @memberof CustomLayerInterface
+ * @instance
+ * @name supportsEmissiveMode
+ * @param {'dual-source-blending' | 'mrt' | 'mrt-rgba'} emissiveMode Identifies which emissive
+ * tracking mode the map is currently using. See {@link CustomLayerInterface#renderToTile} for
+ * the meaning of each value.
+ * @returns {boolean} `true` if `renderToTile` writes an appropriate emissive output for
+ * `emissiveMode`.
+ */
+
+/**
+ * Called for every tile of a map with enabled terrain or globe projection.
+ * By default it passes the unwrapped tile ID of corresponding tile.
+ * You can use `wrapTileId` to pass the wrapped tile ID.
+ *
+ * The layer can assume blending and depth state is set to allow the layer to properly
+ * blend and clip other layers. The layer cannot make any other assumptions about the
+ * current GL state.
+ *
+ * @function
+ * @memberof CustomLayerInterface
+ * @name renderToTile
+ * @param {WebGL2RenderingContext} gl The map's gl context.
+ * @param {{ z: number, x: number, y: number }} tileId Tile ID to render to.
+ * @param {'dual-source-blending' | 'mrt' | 'mrt-rgba'} [emissiveMode] Identifies how the map is currently tracking draped layers' emissive contribution, and what — if anything — must be written in addition to the regular color output at location `0`. See {@link CustomLayerInterface#supportsEmissiveMode}.
+ * - `undefined`: no per-fragment emissive tracking is active. Write only the regular premultiplied color.
+ * - `'dual-source-blending'`: same as `undefined`. The color output's alpha channel is itself used as an approximation of emissive strength, so no extra output is required.
+ * - `'mrt'`: a second render target with a single `R8` channel is bound at output location `1`. Write an approximation of the fragment's emissive contribution (e.g. alpha weighted by how emissive the fragment is) to its red channel.
+ * - `'mrt-rgba'`: a second `RGBA8` render target is bound at output location `1`. Write the fragment's full emissive color there, premultiplied by alpha to match the default blend mode (see {@link CustomLayerInterface#render}).
  */
 export interface CustomLayerInterface {
     id: string;
     type: 'custom';
     slot?: string;
     renderingMode?: '2d' | '3d';
+    wrapTileId?: boolean;
+    supportsEmissiveMode?: (emissiveMode: CustomLayerRenderEmissiveMode) => boolean;
     render: CustomLayerRenderMethod;
     prerender?: CustomLayerRenderMethod;
-    renderToTile?: (gl: WebGL2RenderingContext, tileId: MercatorCoordinate) => void;
+    renderToTile?: (gl: WebGL2RenderingContext, tileId: {z: number, x: number, y: number}, emissiveMode?: CustomLayerRenderEmissiveMode) => void;
     shouldRerenderTiles?: () => boolean;
     onAdd?: (map: Map, gl: WebGL2RenderingContext) => void;
     onRemove?: (map: Map, gl: WebGL2RenderingContext) => void;
@@ -180,7 +380,7 @@ export interface CustomLayerInterface {
 }
 
 export function validateCustomStyleLayer(layerObject: CustomLayerInterface): ValidationErrors {
-    const errors = [];
+    const errors: ValidationError[] = [];
     const id = layerObject.id;
 
     if (id === undefined) {
@@ -206,7 +406,8 @@ export function validateCustomStyleLayer(layerObject: CustomLayerInterface): Val
     return errors;
 }
 
-class CustomStyleLayer extends StyleLayer {
+export class CustomStyleLayer extends StyleLayer {
+    override type!: 'custom';
 
     implementation: CustomLayerInterface;
 
@@ -216,7 +417,7 @@ class CustomStyleLayer extends StyleLayer {
         if (implementation.slot) this.slot = implementation.slot;
     }
 
-    override is3D(): boolean {
+    override is3D(terrainEnabled?: boolean): boolean {
         return this.implementation.renderingMode === '3d';
     }
 
@@ -238,7 +439,7 @@ class CustomStyleLayer extends StyleLayer {
         return false;
     }
 
-    override serialize(): any {
+    override serialize(): never {
         assert(false, "Custom layers cannot be serialized");
     }
 
@@ -254,5 +455,3 @@ class CustomStyleLayer extends StyleLayer {
         }
     }
 }
-
-export default CustomStyleLayer;

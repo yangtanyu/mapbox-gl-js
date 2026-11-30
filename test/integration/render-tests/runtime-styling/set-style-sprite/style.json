@@ -3,7 +3,6 @@
   "metadata": {
     "test": {
       "height": 256,
-      "allowed": 0.0014,
       "operations": [
         [
           "setStyle",
@@ -14,6 +13,7 @@
               52.499167
             ],
             "zoom": 14,
+            "camera": {"camera-projection": "orthographic"},
             "sources": {
               "mapbox": {
                 "type": "vector",
@@ -58,6 +58,10 @@
         [
           "wait"
         ]
+      ],
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.0014},
+        {"platform-tag-contains": "native", "threshold": 0.0016}
       ]
     }
   },
@@ -75,7 +79,7 @@
       ]
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "layers": [
     {
       "id": "background",
@@ -98,7 +102,7 @@
         "symbol-placement": "point",
         "icon-allow-overlap": true,
         "icon-ignore-placement": true,
-        "icon-image": "generic_icon"
+        "icon-image": "information"
       },
       "paint": {
         "icon-opacity": 1

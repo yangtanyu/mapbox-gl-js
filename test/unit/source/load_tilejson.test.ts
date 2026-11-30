@@ -1,3 +1,4 @@
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-nocheck
 import {vi, describe, test, expect, doneAsync, assert} from '../../util/vitest';
 import {mockFetch} from '../../util/network';
@@ -38,6 +39,7 @@ describe('Inlined TileJSON', () => {
     };
     test('should place inline data without request', async () => {
         const {withAsync, wait} = doneAsync();
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         const transformSpy = vi.spyOn(map._requestManager, 'transformRequest');
 
         loadTileJSON({
@@ -45,10 +47,13 @@ describe('Inlined TileJSON', () => {
             data: {
                 ...baseTileJSON
             }
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, null, null, withAsync((err, result, doneRef) => {
             assert.ifError(err);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             expect(result.tiles).toEqual(["http://example.com/{z}/{x}/{y}.png"]);
             expect(transformSpy).not.toHaveBeenCalled();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -77,9 +82,11 @@ describe('Inlined TileJSON', () => {
                 }
             },
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, 'fi', null, withAsync((err, result, doneRef) => {
             assert.ifError(err);
             expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -112,9 +119,11 @@ describe('Inlined TileJSON', () => {
                 }
             },
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, 'us', 'IN', withAsync((err, result, doneRef) => {
             assert.ifError(err);
             expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -146,9 +155,11 @@ describe('Inlined TileJSON', () => {
                 }
             },
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, 'et', 'IN', withAsync((err, result, doneRef) => {
             assert.ifError(err);
             expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -185,16 +196,18 @@ describe('Inlined TileJSON', () => {
                 }
             },
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, 'fi', 'JP', withAsync((err, result, doneRef) => {
             assert.ifError(err);
             expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
         await wait;
     });
 
-    test('should not request tileJSON because of unsupported language/worldview', async () => {
+    test('should request tileJSON because of unsupported language/worldview', async () => {
         const {withAsync, wait} = doneAsync();
         const requestFn = vi.fn();
         mockFetch({
@@ -219,9 +232,11 @@ describe('Inlined TileJSON', () => {
                 }
             },
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, 'et', 'ET', withAsync((err, result, doneRef) => {
             assert.ifError(err);
-            expect(requestFn).not.toHaveBeenCalled();
+            expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -240,9 +255,11 @@ describe('Inlined TileJSON', () => {
         loadTileJSON({
             type: 'vector',
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, null, null, withAsync((err, result, doneRef) => {
             assert.ifError(err);
             expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -276,9 +293,11 @@ describe('Inlined TileJSON', () => {
                 }
             },
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, 'fi', null, withAsync((err, result, doneRef) => {
             assert.ifError(err);
             expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -313,9 +332,11 @@ describe('Inlined TileJSON', () => {
                 }
             },
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, 'us', 'JP', withAsync((err, result, doneRef) => {
             assert.ifError(err);
             expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -347,9 +368,11 @@ describe('Inlined TileJSON', () => {
                 }
             },
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, 'us', 'JP', withAsync((err, result, doneRef) => {
             assert.ifError(err);
             expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -381,9 +404,11 @@ describe('Inlined TileJSON', () => {
                 }
             },
             url: '/source.json'
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         }, map._requestManager, 'us', 'JP', withAsync((err, result, doneRef) => {
             assert.ifError(err);
             expect(requestFn).toHaveBeenCalledOnce();
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -400,8 +425,11 @@ describe('LoadTileJson#variants', () => {
             "tiles": ["http://dataset1"],
             "variants": "variants should not be a string"
         };
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         loadTileJSON(tileJSON, map._requestManager, null, null, withAsync((err, doneRef) => {
-            expect(err.message).toEqual("variants must be an array");
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+            expect(err.cause.message).toEqual("variants must be an array");
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -414,8 +442,11 @@ describe('LoadTileJson#variants', () => {
             "tiles": ["http://dataset1"],
             "variants": ["variants elements should be objects"]
         };
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         loadTileJSON(tileJSON, map._requestManager, null, null, withAsync((err, doneRef) => {
-            expect(err.message).toEqual("variant must be an object");
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+            expect(err.cause.message).toEqual("variant must be an object");
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -428,19 +459,22 @@ describe('LoadTileJson#variants', () => {
             "tiles": ["http://dataset1"],
             "variants": [
                 {
-                    "capabilities" : "capabilities should be an array"
+                    "capabilities": "capabilities should be an array"
                 }
             ]
         };
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         loadTileJSON(tileJSON, map._requestManager, null, null, withAsync((err, doneRef) => {
-            expect(err.message).toEqual("capabilities must be an array");
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+            expect(err.cause.message).toEqual("capabilities must be an array");
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
         await wait;
     });
 
-    test('tiles should be replaced if capabilities.length == 1 and capabilities[0] == "meshopt" ', async() => {
+    test('tiles should be replaced if capabilities.length == 1 and capabilities[0] == "meshopt" ', async () => {
         const {withAsync, wait} = doneAsync();
         const options = {
             url: "/source.json"
@@ -450,7 +484,7 @@ describe('LoadTileJson#variants', () => {
             "tiles": ["http://dataset1"],
             "variants": [
                 {
-                    "capabilities" : ["meshopt"],
+                    "capabilities": ["meshopt"],
                     "tiles": ["http://dataset2"]
                 }
             ]
@@ -461,9 +495,12 @@ describe('LoadTileJson#variants', () => {
                 return new Response(JSON.stringify(tileJSON));
             }
         });
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         loadTileJSON(options, map._requestManager, null, null, withAsync((err, result, doneRef) => {
             expect(err).toEqual(null);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             expect(result.tiles).toEqual(["http://dataset2"]);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -480,11 +517,11 @@ describe('LoadTileJson#variants', () => {
             "tiles": ["http://dataset1"],
             "variants": [
                 {
-                    "capabilities" : ["customcapability"],
+                    "capabilities": ["customcapability"],
                     "tiles": ["http://dataset2"]
                 },
                 {
-                    "capabilities" : ["meshopt"],
+                    "capabilities": ["meshopt"],
                     "tiles": ["http://dataset3"]
                 }
             ]
@@ -495,9 +532,12 @@ describe('LoadTileJson#variants', () => {
                 return new Response(JSON.stringify(tileJSON));
             }
         });
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         loadTileJSON(options, map._requestManager, null, null, withAsync((err, result, doneRef) => {
             expect(err).toEqual(null);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             expect(result.tiles).toEqual(["http://dataset3"]);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
@@ -514,12 +554,12 @@ describe('LoadTileJson#variants', () => {
             "minzoom": 1,
             "variants": [
                 {
-                    "capabilities" : ["customcapability"],
+                    "capabilities": ["customcapability"],
                     "tiles": ["http://dataset2"]
                 },
                 {
                     "minzoom": 14,
-                    "capabilities" : ["meshopt"],
+                    "capabilities": ["meshopt"],
                     "tiles": ["http://dataset3"]
                 }
             ]
@@ -529,12 +569,101 @@ describe('LoadTileJson#variants', () => {
                 return new Response(JSON.stringify(tileJSON));
             }
         });
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         loadTileJSON(options, map._requestManager, null, null, withAsync((err, result, doneRef) => {
             expect(err).toEqual(null);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
             expect(result.minzoom).toEqual(14);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
             doneRef.resolve();
         }));
 
+        await wait;
+    });
+
+    test('tiles should be replaced if capabilities[0] == "meshopt-v2+lod"', async () => {
+        const {withAsync, wait} = doneAsync();
+        const options = {url: "/source.json"};
+        const tileJSON = {
+            "tiles": ["http://dataset1"],
+            "variants": [
+                {
+                    "capabilities": ["meshopt-v2+lod"],
+                    "tiles": ["http://dataset2"]
+                }
+            ]
+        };
+        mockFetch({
+            '/source.json': () => new Response(JSON.stringify(tileJSON))
+        });
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+        loadTileJSON(options, map._requestManager, null, null, withAsync((err, result, doneRef) => {
+            expect(err).toEqual(null);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+            expect(result.tiles).toEqual(["http://dataset2"]);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
+            doneRef.resolve();
+        }));
+        await wait;
+    });
+
+    test('"meshopt-v2+lod" variant is preferred over "meshopt" when both are present', async () => {
+        const {withAsync, wait} = doneAsync();
+        const options = {url: "/source.json"};
+        const tileJSON = {
+            "tiles": ["http://dataset1"],
+            "variants": [
+                {
+                    "capabilities": ["meshopt"],
+                    "tiles": ["http://dataset2"]
+                },
+                {
+                    "capabilities": ["meshopt-v2+lod"],
+                    "tiles": ["http://dataset3"]
+                }
+            ]
+        };
+        mockFetch({
+            '/source.json': () => new Response(JSON.stringify(tileJSON))
+        });
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+        loadTileJSON(options, map._requestManager, null, null, withAsync((err, result, doneRef) => {
+            expect(err).toEqual(null);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+            expect(result.tiles).toEqual(["http://dataset3"]);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
+            doneRef.resolve();
+        }));
+        await wait;
+    });
+
+    test('"meshopt-v2+lod" is preferred even when "meshopt" appears first', async () => {
+        const {withAsync, wait} = doneAsync();
+        const options = {url: "/source.json"};
+        const tileJSON = {
+            "tiles": ["http://dataset1"],
+            "variants": [
+                {
+                    "capabilities": ["meshopt-v2+lod"],
+                    "tiles": ["http://dataset3"]
+                },
+                {
+                    "capabilities": ["meshopt"],
+                    "tiles": ["http://dataset2"]
+                }
+            ]
+        };
+        mockFetch({
+            '/source.json': () => new Response(JSON.stringify(tileJSON))
+        });
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+        loadTileJSON(options, map._requestManager, null, null, withAsync((err, result, doneRef) => {
+            expect(err).toEqual(null);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+            expect(result.tiles).toEqual(["http://dataset3"]);
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
+            doneRef.resolve();
+        }));
         await wait;
     });
 });

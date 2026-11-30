@@ -1,4 +1,4 @@
-import {vi, describe, test, afterEach, expect, waitFor, createMap} from '../../util/vitest';
+import {vi, describe, test, afterEach, expect, waitFor, createMap, beforeEach} from '../../util/vitest';
 import {mockFetch} from '../../util/network';
 
 import type {Mock} from 'vitest';
@@ -130,6 +130,29 @@ const style = {
                     }
                 ]
             }
+        },
+        "geojson3": {
+            "type": "geojson",
+            "data": {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": null as GeoJSON.GeoJsonProperties,
+                        "geometry": {"type": "Point", "coordinates": [0, 0]}
+                    },
+                    {
+                        "type": "Feature",
+                        "properties": null,
+                        "geometry": {"type": "Point", "coordinates": [0, 0]}
+                    },
+                    {
+                        "type": "Feature",
+                        "properties": null,
+                        "geometry": {"type": "Point", "coordinates": [0.01, 0.01]}
+                    }
+                ]
+            }
         }
     },
     "featuresets": {
@@ -163,6 +186,11 @@ const style = {
             "id": "circle-2",
             "type": "circle",
             "source": "geojson2"
+        },
+        {
+            "id": "circle-3",
+            "type": "circle",
+            "source": "geojson3"
         }
     ]
 };
@@ -337,18 +365,9 @@ describe('Interaction', () => {
             zoom: 10,
             center: [0, 0],
         });
+        const point = map.project({lng: 0.01, lat: 0.01});
 
         await waitFor(map, 'load');
-
-        const mouseenter = vi.fn((e: InteractionEvent): boolean | void => {
-            map.setFeatureState(e.feature, {hover: true});
-        });
-
-        map.addInteraction('mouseenter', {
-            type: 'mouseenter',
-            target: {layerId: 'circle-1'},
-            handler: mouseenter
-        });
 
         const mouseleave = vi.fn((e: InteractionEvent): boolean | void => {
             map.setFeatureState(e.feature, {hover: false});
@@ -360,8 +379,26 @@ describe('Interaction', () => {
             handler: mouseleave
         });
 
+        beforeEach(() => {
+            vi.resetAllMocks();
+        });
+
+        test('Mouseleave without mouseenter does not work', () => {
+            dispatchEvent(map, 'mousemove', point);
+
+            expect(mouseleave).toHaveBeenCalledTimes(0);
+        });
+
         test('Hover with setFeatureState', () => {
-            const point = map.project({lng: 0.01, lat: 0.01});
+            const mouseenter = vi.fn((e: InteractionEvent): boolean | void => {
+                map.setFeatureState(e.feature, {hover: true});
+            });
+
+            map.addInteraction('mouseenter', {
+                type: 'mouseenter',
+                target: {layerId: 'circle-1'},
+                handler: mouseenter
+            });
 
             // hover events are delegated to `mousemove` and `mouseout`
             dispatchEvent(map, 'mousemove', point);
@@ -397,6 +434,29 @@ describe('Interaction', () => {
                 properties: {foo: 3},
                 state: {hover: false} // state after mouseleave
             });
+        });
+
+        test('Hover works on features without ids', () => {
+            const mouseenter = vi.fn((e: InteractionEvent): boolean | void => {});
+
+            map.addInteraction('mouseenter-idless', {
+                type: 'mouseenter',
+                target: {layerId: 'circle-3'},
+                handler: mouseenter
+            });
+
+            const onerror = vi.fn();
+
+            map.on('error', onerror);
+
+            dispatchEvent(map, 'mousemove', point);
+            dispatchEvent(map, 'mouseout', point);
+            dispatchEvent(map, 'mousemove', point);
+
+            expect(mouseenter).toHaveBeenCalledTimes(2);
+            expect(mouseleave).toHaveBeenCalledTimes(1);
+
+            expect(onerror).toHaveBeenCalledTimes(0);
         });
     });
 
@@ -603,5 +663,143 @@ describe('Interaction', () => {
             const point = map.project({lng: 0.0, lat: 0.0});
             dispatchEvent(map, 'click', point);
         }).not.toThrowError();
+    });
+
+    describe('featureNamespace validation', () => {
+        test('warns when same featureset has selectors with different featureNamespace for same source', async () => {
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+            const styleWithConflictingNamespace = {
+                "version": 8,
+                "sources": {
+                    "geojson": {
+                        "type": "geojson",
+                        "data": {
+                            "type": "FeatureCollection",
+                            "features": [
+                                {
+                                    "type": "Feature",
+                                    "id": 1,
+                                    "properties": {"foo": "bar"},
+                                    "geometry": {"type": "Point", "coordinates": [0, 0]}
+                                }
+                            ]
+                        }
+                    }
+                },
+                "featuresets": {
+                    "test-featureset-conflict": {
+                        "selectors": [
+                            {
+                                "layer": "circle-1",
+                                "featureNamespace": "A",
+                                "properties": {"name": ["get", "foo"]}
+                            },
+                            {
+                                "layer": "circle-1",
+                                "featureNamespace": "B",
+                                "properties": {"name": ["get", "foo"]}
+                            }
+                        ]
+                    }
+                },
+                "layers": [
+                    {
+                        "id": "background",
+                        "type": "background"
+                    },
+                    {
+                        "id": "circle-1",
+                        "type": "circle",
+                        "source": "geojson"
+                    }
+                ]
+            };
+
+            const map = createMap({
+                style: styleWithConflictingNamespace,
+                zoom: 10,
+                center: [0, 0],
+            });
+
+            await waitFor(map, 'load');
+
+            expect(warnSpy).toHaveBeenCalledWith(
+                expect.stringContaining('featureNamespace B of featureset test-featureset-conflict\'s selector is not associated to the same source, skip this selector')
+            );
+
+            warnSpy.mockRestore();
+        });
+
+        test('no warning when different featuresets have different featureNamespace for same source', async () => {
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+            const styleWithSeparateFeaturesets = {
+                "version": 8,
+                "sources": {
+                    "geojson": {
+                        "type": "geojson",
+                        "data": {
+                            "type": "FeatureCollection",
+                            "features": [
+                                {
+                                    "type": "Feature",
+                                    "id": 1,
+                                    "properties": {"foo": "bar"},
+                                    "geometry": {"type": "Point", "coordinates": [0, 0]}
+                                }
+                            ]
+                        }
+                    }
+                },
+                "featuresets": {
+                    "featureset-alpha": {
+                        "selectors": [
+                            {
+                                "layer": "circle-1",
+                                "featureNamespace": "A",
+                                "properties": {"name": ["get", "foo"]}
+                            }
+                        ]
+                    },
+                    "featureset-beta": {
+                        "selectors": [
+                            {
+                                "layer": "circle-1",
+                                "featureNamespace": "B",
+                                "properties": {"name": ["get", "foo"]}
+                            }
+                        ]
+                    }
+                },
+                "layers": [
+                    {
+                        "id": "background",
+                        "type": "background"
+                    },
+                    {
+                        "id": "circle-1",
+                        "type": "circle",
+                        "source": "geojson"
+                    }
+                ]
+            };
+
+            const map = createMap({
+                style: styleWithSeparateFeaturesets,
+                zoom: 10,
+                center: [0, 0],
+            });
+
+            await waitFor(map, 'load');
+
+            // Should not warn about featureNamespace conflicts across different featuresets
+            const featureNamespaceWarnings = warnSpy.mock.calls.filter(
+                call => typeof call[0] === 'string' && call[0].includes('featureNamespace')
+            );
+            expect(featureNamespaceWarnings).toHaveLength(0);
+
+            warnSpy.mockRestore();
+        });
     });
 });

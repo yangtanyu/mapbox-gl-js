@@ -1,48 +1,7 @@
 {
-  "compilerOptions": {
-    "allowJs": true,
-    "allowSyntheticDefaultImports": true,
-    "checkJs": true,
-    "esModuleInterop": true,
-    "incremental": true,
-    "isolatedModules": true,
-    "module": "ESNext",
-    "moduleDetection": "force",
-    "moduleResolution": "bundler",
-    "noEmit": true,
-    "noFallthroughCasesInSwitch": true,
-    "noUncheckedIndexedAccess": true,
-    "noImplicitOverride": true,
-    "resolveJsonModule": true,
-    "strict": false,
-    "target": "es2022",
-    "useDefineForClassFields": false,
-    "verbatimModuleSyntax": true,
-    "lib": [
-      "ESNext",
-      "DOM",
-      "DOM.Iterable"
-    ],
-    "types": [
-      "node",
-      "jest",
-      "geojson",
-      "offscreencanvas"
-    ],
-  },
-  "include": [
-    "./src/**/*",
-    "./test/unit/**/*",
-    "./test/usvg/**/*",
-    "./test/util/**/*",
-    "./vitest.config.*",
-    "./rollup.config.*"
-  ],
-  "exclude": [
-    "./dist",
-    "./build",
-    "./node_modules",
-    "./src/style-spec/bin",
-    "./src/style-spec/dist"
+  "files": [],
+  "references": [
+    {"path": "./tsconfig.browser.json"},
+    {"path": "./tsconfig.node.json"}
   ]
 }

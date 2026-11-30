@@ -1,5 +1,5 @@
 import * as DOM from '../../util/dom';
-import {extend, bindAll} from '../../util/util';
+import {bindAll} from '../../util/util';
 
 import type {Map, IControl, ControlPosition} from '../map';
 
@@ -41,18 +41,13 @@ const unitAbbr = {
  * scale.setUnit('metric');
  */
 class ScaleControl implements IControl {
-    _map: Map;
-    _container: HTMLElement;
+    _map!: Map;
+    _container!: HTMLElement;
     _language?: string | string[];
-    _isNumberFormatSupported: boolean;
     options: ScaleControlOptions;
 
     constructor(options: ScaleControlOptions = {}) {
-        this.options = extend({}, defaultOptions, options);
-
-        // Some old browsers (e.g., Safari < 14.1) don't support the "unit" style in NumberFormat.
-        // This is a workaround to display the scale without proper internationalization support.
-        this._isNumberFormatSupported = isNumberFormatSupported();
+        this.options = {...defaultOptions, ...options};
 
         bindAll([
             '_update',
@@ -104,7 +99,7 @@ class ScaleControl implements IControl {
             const distance = getRoundNum(maxDistance);
             const ratio = distance / maxDistance;
 
-            if (this._isNumberFormatSupported && unit !== 'nautical-mile') {
+            if (unit !== 'nautical-mile') {
                 this._container.innerHTML = new Intl.NumberFormat(this._language, {style: 'unit', unitDisplay: 'short', unit}).format(distance);
             } else {
                 this._container.innerHTML = `${distance}&nbsp;${unitAbbr[unit]}`;
@@ -116,7 +111,7 @@ class ScaleControl implements IControl {
 
     onAdd(map: Map): HTMLElement {
         this._map = map;
-        this._language = map.getLanguage();
+        this._language = map.getLanguage()!;
         this._container = DOM.create('div', 'mapboxgl-ctrl mapboxgl-ctrl-scale', map.getContainer());
         this._container.dir = 'auto';
 
@@ -129,7 +124,7 @@ class ScaleControl implements IControl {
     onRemove() {
         this._container.remove();
         this._map.off('move', this._update);
-        this._map = (undefined as any);
+        this._map = undefined!;
     }
 
     _setLanguage(language?: string | string[]) {
@@ -149,15 +144,6 @@ class ScaleControl implements IControl {
 }
 
 export default ScaleControl;
-
-function isNumberFormatSupported() {
-    try {
-        new Intl.NumberFormat('en', {style: 'unit', unitDisplay: 'short', unit: 'meter'});
-        return true;
-    } catch (_: any) {
-        return false;
-    }
-}
 
 function getDecimalRoundNum(d: number) {
     const multiplier = Math.pow(10, Math.ceil(-Math.log(d) / Math.LN10));

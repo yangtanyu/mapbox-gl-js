@@ -1,31 +1,42 @@
 import {default as ValidationError, ValidationWarning} from '../error/validation_error';
 import validate from './validate';
-import getType from '../util/get_type';
+import {getType, isObject} from '../util/get_type';
+import {TRANSITION_KEY_RE} from '../util/properties';
 
-import type {ValidationOptions} from './validate';
+import type {StyleReference} from '../reference/latest';
+import type {StyleSpecification} from '../types';
+import type {StylePropertySpecification} from '../style-spec';
 
-export default function validateSnow(options: ValidationOptions): Array<ValidationError> {
+type SnowValidatorOptions = {
+    key: string;
+    value: unknown;
+    style: Partial<StyleSpecification>;
+    styleSpec: StyleReference;
+};
+
+export default function validateSnow(options: SnowValidatorOptions): ValidationError[] {
     const snow = options.value;
     const style = options.style;
     const styleSpec = options.styleSpec;
-    const snowSpec = styleSpec.snow;
-    let errors = [];
+    const snowSpec = styleSpec.snow as Record<PropertyKey, StylePropertySpecification>;
 
-    const rootType = getType(snow);
     if (snow === undefined) {
-        return errors;
-    } else if (rootType !== 'object') {
-        errors = errors.concat([new ValidationError('snow', snow, `object expected, ${rootType} found`)]);
-        return errors;
+        return [];
     }
 
-    for (const key in snow) {
-        const transitionMatch = key.match(/^(.*)-transition$/);
+    if (!isObject(snow)) {
+        return [new ValidationError('snow', snow, `object expected, ${getType(snow)} found`)];
+    }
 
-        if (transitionMatch && snowSpec[transitionMatch[1]] && snowSpec[transitionMatch[1]].transition) {
+    let errors: ValidationError[] = [];
+    for (const key in snow) {
+        const transitionMatch = key.match(TRANSITION_KEY_RE);
+
+        if (transitionMatch && snowSpec[transitionMatch[1]!] && snowSpec[transitionMatch[1]!]!.transition) {
             errors = errors.concat(validate({
                 key,
                 value: snow[key],
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                 valueSpec: styleSpec.transition,
                 style,
                 styleSpec
@@ -34,6 +45,7 @@ export default function validateSnow(options: ValidationOptions): Array<Validati
             errors = errors.concat(validate({
                 key,
                 value: snow[key],
+
                 valueSpec: snowSpec[key],
                 style,
                 styleSpec

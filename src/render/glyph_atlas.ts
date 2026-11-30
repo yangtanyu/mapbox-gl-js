@@ -1,9 +1,9 @@
-import {SDF_SCALE} from '../render/glyph_manager';
+import {SDF_SCALE} from '../render/local_glyph_rasterizer';
 import {AlphaImage} from '../util/image';
 import {register} from '../util/web_worker_transfer';
 import potpack from 'potpack';
 
-import type {StyleGlyph} from '../style/style_glyph';
+import type {GlyphMap} from './glyph_manager';
 
 const glyphPadding = 1;
 /*
@@ -23,7 +23,7 @@ export type GlyphRect = {
 };
 // {glyphID: glyphRect}
 export type GlyphPositionMap = {
-    [_: number]: GlyphRect;
+    [_: string]: GlyphRect;
 };
 
 // {fontStack: glyphPoistionMap}
@@ -34,21 +34,14 @@ export type GlyphPositions = {
 export default class GlyphAtlas {
     image: AlphaImage;
     positions: GlyphPositions;
-    constructor(stacks: {
-        [_: string]: {
-            glyphs: {
-                [_: number]: StyleGlyph | null | undefined;
-            };
-            ascender?: number;
-            descender?: number;
-        };
-    }) {
-        const positions: Record<string, any> = {};
+
+    constructor(stacks: GlyphMap) {
+        const positions: GlyphPositions = {};
         const bins = [];
 
         for (const stack in stacks) {
-            const glyphData = stacks[stack];
-            const glyphPositionMap = positions[stack] = {};
+            const glyphData = stacks[stack]!;
+            const glyphPositionMap: GlyphPositionMap = positions[stack] = {};
 
             for (const id in glyphData.glyphs) {
                 const src = glyphData.glyphs[+id];
@@ -70,12 +63,12 @@ export default class GlyphAtlas {
         const image = new AlphaImage({width: w || 1, height: h || 1});
 
         for (const stack in stacks) {
-            const glyphData = stacks[stack];
+            const glyphData = stacks[stack]!;
 
             for (const id in glyphData.glyphs) {
                 const src = glyphData.glyphs[+id];
                 if (!src || src.bitmap.width === 0 || src.bitmap.height === 0) continue;
-                const bin = positions[stack][id];
+                const bin = positions[stack]![id]!;
                 const padding = src.metrics.localGlyph ? localGlyphPadding : glyphPadding;
                 AlphaImage.copy(src.bitmap, image, {x: 0, y: 0}, {x: bin.x + padding, y: bin.y + padding}, src.bitmap);
             }

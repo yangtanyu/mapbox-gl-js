@@ -4,7 +4,10 @@
     "test": {
       "width": 64,
       "height": 64,
-      "pixelRatio": 2
+      "pixelRatio": 2,
+      "image-threshold": [
+        {"platform-tag-contains": "native-android-gl-mali", "threshold": 0.00045}
+      ]
     }
   },
   "sources": {
@@ -72,7 +75,7 @@
       "lineMetrics": true
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "layers": [
     {
       "id": "a",
@@ -80,7 +83,7 @@
       "source": "a",
       "paint": {
         "line-width": 2,
-        "line-pattern": "generic_icon",
+        "line-pattern": "information",
         "line-trim-offset": [0.5, 1.0]
       }
     },
@@ -90,7 +93,7 @@
       "source": "b",
       "paint": {
         "line-width": 4,
-        "line-pattern": "generic_icon",
+        "line-pattern": "information",
         "line-trim-offset": [0.5, 1.0]
       }
     },
@@ -100,7 +103,7 @@
       "source": "c",
       "paint": {
         "line-width": 8,
-        "line-pattern": "generic_icon",
+        "line-pattern": "information",
         "line-trim-offset": [0.5, 1.0]
       }
     }

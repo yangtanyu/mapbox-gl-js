@@ -2,8 +2,12 @@
   "version": 8,
   "metadata": {
     "test": {
+      "pixelRatio": 2,
       "width": 64,
-      "height": 64
+      "height": 64,
+      "image-threshold": [
+        {"platform-tag-contains": "native", "threshold": 0.0015}
+      ]
     }
   },
   "lights": [
@@ -12,7 +16,7 @@
       "id": "test_ambient",
       "properties": {
         "color": "rgba(50, 255, 0, 1)",
-        "intensity": 1.0
+        "intensity": 1
       }
     },
     {
@@ -55,7 +59,7 @@
       }
     }
   },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "layers": [
     {
       "id": "fill",
@@ -63,7 +67,7 @@
       "source": "geojson",
       "paint": {
         "fill-antialias": false,
-        "fill-pattern": "generic_icon"
+        "fill-pattern": "information"
       }
     }
   ]

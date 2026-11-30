@@ -1,10 +1,10 @@
-// @ts-nocheck
-
 import reference from './reference/latest';
 import stringifyPretty from 'json-stringify-pretty-compact';
 
-function sortKeysBy(obj, reference) {
-    const result: Record<string, any> = {};
+type ObjectLike = Record<string, unknown>;
+
+function sortKeysBy<T extends ObjectLike>(obj: T, reference: ObjectLike): T {
+    const result: ObjectLike = {};
     for (const key in reference) {
         if (obj[key] !== undefined) {
             result[key] = obj[key];
@@ -15,7 +15,7 @@ function sortKeysBy(obj, reference) {
             result[key] = obj[key];
         }
     }
-    return result;
+    return result as T;
 }
 
 /**
@@ -39,14 +39,14 @@ function sortKeysBy(obj, reference) {
  * fs.writeFileSync('./dest.json', format(style));
  * fs.writeFileSync('./dest.min.json', format(style, 0));
  */
-function format(style, space = 2) {
-    style = sortKeysBy(style, reference.$root);
+function format(style: unknown, space = 2): string {
+    const sorted = sortKeysBy(style as ObjectLike, reference.$root as ObjectLike) as {layers?: ObjectLike[]};
 
-    if (style.layers) {
-        style.layers = style.layers.map((layer) => sortKeysBy(layer, reference.layer));
+    if (sorted.layers) {
+        sorted.layers = sorted.layers.map((layer) => sortKeysBy(layer, reference.layer as ObjectLike));
     }
 
-    return stringifyPretty(style, {indent: space});
+    return stringifyPretty(sorted, {indent: space});
 }
 
 export default format;

@@ -4,23 +4,25 @@ import {process3DTile} from './model_loader';
 import {tileToMeter} from '../../src/geo/mercator_coordinate';
 import Tiled3dModelBucket from '../data/bucket/tiled_3d_model_bucket';
 import {OverscaledTileID} from '../../src/source/tile_id';
-import {load3DTile} from '../util/loaders';
+import {load3DTile, waitForMeshopt} from '../util/loaders';
 import EvaluationParameters from '../../src/style/evaluation_parameters';
 import {makeFQID} from "../../src/util/fqid";
 
 import type {CanonicalTileID} from '../../src/source/tile_id';
-import type Actor from '../../src/util/actor';
 import type StyleLayerIndex from '../../src/style/style_layer_index';
 import type {
     WorkerSource,
-    WorkerTileParameters,
-    WorkerTileCallback,
-    TileParameters,
-    WorkerTileResult
+    WorkerSourceOptions,
+    WorkerSourceTileRequest,
+    WorkerSourceTiled3dModelRequest,
+    WorkerSourceVectorTileCallback,
+    WorkerSourceVectorTileResult,
+    WorkerSourceActor
 } from '../../src/source/worker_source';
-import type {LoadVectorData} from '../../src/source/load_vector_tile';
 import type Projection from '../../src/geo/projection/projection';
 import type ModelStyleLayer from '../style/style_layer/model_style_layer';
+import type {ImageId} from '../../src/style-spec/expression/types/image_id';
+import type {StyleModelMap} from '../../src/style/style_mode';
 
 class Tiled3dWorkerTile {
     tileID: OverscaledTileID;
@@ -33,11 +35,13 @@ class Tiled3dWorkerTile {
     source: string;
     overscaling: number;
     projection: Projection;
-    status: 'parsing' | 'done';
-    reloadCallback: WorkerTileCallback | null | undefined;
+    status!: 'parsing' | 'done';
+    reloadCallback: WorkerSourceVectorTileCallback | null | undefined;
     brightness: number | null | undefined;
+    worldview: string | undefined;
+    abort?: () => void;
 
-    constructor(params: WorkerTileParameters, brightness?: number | null) {
+    constructor(params: WorkerSourceTiled3dModelRequest, brightness?: number | null, worldview?: string) {
         this.tileID = new OverscaledTileID(params.tileID.overscaledZ, params.tileID.wrap, params.tileID.canonical.z, params.tileID.canonical.x, params.tileID.canonical.y);
         this.tileZoom = params.tileZoom;
         this.uid = params.uid;
@@ -47,16 +51,16 @@ class Tiled3dWorkerTile {
         this.tileSize = params.tileSize;
         this.source = params.source;
         this.overscaling = this.tileID.overscaleFactor();
-        this.projection = params.projection;
+        this.projection = params.projection!;
         this.brightness = brightness;
+        this.worldview = worldview;
     }
 
-    parse(
+    async parse(
         data: ArrayBuffer,
         layerIndex: StyleLayerIndex,
-        params: WorkerTileParameters,
-        callback: WorkerTileCallback,
-    ): Promise<void> {
+        params: WorkerSourceTiled3dModelRequest,
+    ): Promise<WorkerSourceVectorTileResult> {
         this.status = 'parsing';
         const tileID = new OverscaledTileID(params.tileID.overscaledZ, params.tileID.wrap, params.tileID.canonical.z, params.tileID.canonical.x, params.tileID.canonical.y);
         const buckets: Tiled3dModelBucket[] = [];
@@ -65,152 +69,165 @@ class Tiled3dWorkerTile {
         featureIndex.bucketLayerIDs = [];
         featureIndex.is3DTile = true;
 
-        return load3DTile(data)
-            .then(gltf => {
-                if (!gltf) return callback(new Error('Could not parse tile'));
+        const gltf = await load3DTile(data);
+
+        const hasMapboxMeshFeatures: boolean =
+            ((gltf.json.extensionsUsed && gltf.json.extensionsUsed.includes('MAPBOX_mesh_features')) ||
+            (gltf.json.asset!.extras && gltf.json.asset!.extras['MAPBOX_mesh_features']))!;
+
+        const hasMeshoptCompression = gltf.json.extensionsUsed && gltf.json.extensionsUsed.includes('EXT_meshopt_compression');
+
+        const parameters = new EvaluationParameters(this.zoom, {brightness: this.brightness!, worldview: this.worldview});
+        for (const sourceLayerId in layerFamilies) {
+            for (const family of layerFamilies[sourceLayerId]!) {
+                const layer = family[0] as ModelStyleLayer;
+                featureIndex.bucketLayerIDs.push(family.map((l) => makeFQID(l.id, l.scope)));
+                layer.recalculate(parameters, []);
+                // Nodes are created per layer which allows styling when multiple model layers are referencing the same source
                 const nodes = process3DTile(gltf, 1.0 / tileToMeter(params.tileID.canonical));
-                const hasMapboxMeshFeatures = (gltf.json.extensionsUsed && gltf.json.extensionsUsed.includes('MAPBOX_mesh_features')) ||
-                                            (gltf.json.asset.extras && gltf.json.asset.extras['MAPBOX_mesh_features']);
-                const hasMeshoptCompression = gltf.json.extensionsUsed && gltf.json.extensionsUsed.includes('EXT_meshopt_compression');
 
-                const parameters = new EvaluationParameters(this.zoom, {brightness: this.brightness});
-                for (const sourceLayerId in layerFamilies) {
-                    for (const family of layerFamilies[sourceLayerId]) {
-                        const layer = family[0] as ModelStyleLayer;
-                        featureIndex.bucketLayerIDs.push(family.map((l) => makeFQID(l.id, l.scope)));
-                        layer.recalculate(parameters, []);
-                        const bucket = new Tiled3dModelBucket(family as Array<ModelStyleLayer>, nodes, tileID, hasMapboxMeshFeatures, hasMeshoptCompression, this.brightness, featureIndex);
-                        // Upload to GPU without waiting for evaluation if we are in diffuse path
-                        if (!hasMapboxMeshFeatures) bucket.needsUpload = true;
-                        buckets.push(bucket);
-                        // do the first evaluation in the worker to avoid stuttering
-                        bucket.evaluate(layer);
-                    }
-                }
+                const bucket = new Tiled3dModelBucket(family as Array<ModelStyleLayer>, nodes, tileID, hasMapboxMeshFeatures, hasMeshoptCompression!, this.brightness, featureIndex, this.worldview);
+                buckets.push(bucket);
+                // do the first evaluation in the worker to avoid stuttering
+                bucket.evaluate(layer);
+            }
+        }
 
-                this.status = 'done';
+        this.status = 'done';
 
-                callback(null, {
-                    buckets,
-                    featureIndex,
-                    collisionBoxArray: null,
-                    glyphAtlasImage: null,
-                    lineAtlas: null,
-                    imageAtlas: null,
-                    brightness: null,
-                });
-            })
-            .catch((err) => callback(new Error(err.message)));
+        return {
+            buckets,
+            featureIndex,
+            collisionBoxArray: (null)!,
+            glyphAtlasImage: (null)!,
+            lineAtlas: (null)!,
+            imageAtlas: (null)!,
+            brightness: (null)!,
+        };
     }
 }
 
 class Tiled3dModelWorkerSource implements WorkerSource {
-    actor: Actor;
+    actor: WorkerSourceActor;
     layerIndex: StyleLayerIndex;
-    availableImages: Array<string>;
-    loading: {
-        [_: number]: Tiled3dWorkerTile;
-    };
-    loaded: {
-        [_: number]: Tiled3dWorkerTile;
-    };
+    availableImages: ImageId[];
+    availableModels: StyleModelMap;
+    loading: Record<number, Tiled3dWorkerTile>;
+    loaded: Record<number, Tiled3dWorkerTile>;
     brightness?: number;
-    constructor(actor: Actor, layerIndex: StyleLayerIndex, availableImages: Array<string>, isSpriteLoaded: boolean, loadVectorData?: LoadVectorData, brightness?: number) {
+    worldview: string | undefined;
+
+    constructor({actor, layerIndex, availableImages, availableModels, brightness, worldview}: WorkerSourceOptions) {
         this.actor = actor;
         this.layerIndex = layerIndex;
         this.availableImages = availableImages;
+        this.availableModels = availableModels;
         this.brightness = brightness;
         this.loading = {};
         this.loaded = {};
-    }
 
-    loadTile(params: WorkerTileParameters, callback: WorkerTileCallback) {
-        const uid = params.uid;
-        const workerTile = this.loading[uid] = new Tiled3dWorkerTile(params, this.brightness);
-        getArrayBuffer(params.request, (err?: Error | null, data?: ArrayBuffer | null) => {
-            const aborted = !this.loading[uid];
-            delete this.loading[uid];
-
-            if (aborted || err) {
-                workerTile.status = 'done';
-                if (!aborted) this.loaded[uid] = workerTile;
-                return callback(err);
-            }
-
-            if (!data || data.byteLength === 0) {
-                workerTile.status = 'done';
-                this.loaded[uid] = workerTile;
-                return callback();
-            }
-
-            const workerTileCallback = (err?: Error | null, result?: WorkerTileResult | null) => {
-                workerTile.status = 'done';
-                this.loaded = this.loaded || {};
-                this.loaded[uid] = workerTile;
-
-                if (err || !result) callback(err);
-                else callback(null, result);
-            };
-
-            workerTile.parse(data, this.layerIndex, params, workerTileCallback);
-        });
+        this.worldview = worldview;
     }
 
     /**
-     * Re-parses a tile that has already been loaded.  Yields the same data as
-     * {@link WorkerSource#loadTile}.
+     * Implements {@link WorkerSource#loadTile}.
+     * @private
      */
-    // eslint-disable-next-line no-unused-vars
-    reloadTile(params: WorkerTileParameters, callback: WorkerTileCallback) {
-        const loaded = this.loaded;
+    async loadTile(params: WorkerSourceTiled3dModelRequest): Promise<WorkerSourceVectorTileResult | null | undefined> {
         const uid = params.uid;
-        if (loaded && loaded[uid]) {
-            const workerTile = loaded[uid];
-            workerTile.projection = params.projection;
-            workerTile.brightness = params.brightness;
+        // Tiled 3D model tiles are meshopt-compressed, but `decodeGLTF` only discovers that after the
+        // tile has downloaded; start the decoder fetch now so it overlaps the tile fetch instead.
+        waitForMeshopt()?.catch(() => {});
+        const controller = new AbortController();
+        const workerTile = this.loading[uid] = new Tiled3dWorkerTile(params, this.brightness, this.worldview);
+        workerTile.abort = () => controller.abort();
 
-            const done = (err?: Error | null, data?: WorkerTileResult | null) => {
-                const reloadCallback = workerTile.reloadCallback;
-                if (reloadCallback) {
-                    delete workerTile.reloadCallback;
-                    this.loadTile(params, callback);
-                }
-                callback(err, data);
-            };
+        const reload = (err: Error | null, result?: WorkerSourceVectorTileResult | null) => {
+            const reloadCallback = workerTile.reloadCallback;
+            if (!reloadCallback) return;
+            delete workerTile.reloadCallback;
+            reloadCallback(err, result);
+        };
 
-            if (workerTile.status === 'parsing') {
-                workerTile.reloadCallback = done;
-            } else if (workerTile.status === 'done') {
-                // do the request again
-                this.loadTile(params, callback);
-            }
+        let data: ArrayBuffer | null | undefined;
+        try {
+            const response = await getArrayBuffer(params.request!, controller.signal);
+            data = response.data;
+        } catch (err) {
+            delete this.loading[uid];
+            workerTile.status = 'done';
+            this.loaded[uid] = workerTile;
+            if (controller.signal.aborted) return null;
+            throw err;
+        }
+
+        delete this.loading[uid];
+
+        if (!data || data.byteLength === 0) {
+            workerTile.status = 'done';
+            this.loaded[uid] = workerTile;
+            return null;
+        }
+
+        try {
+            const result = await workerTile.parse(data, this.layerIndex, params);
+            this.loaded[uid] = workerTile;
+            reload(null, result);
+            return result;
+        } catch (err) {
+            this.loaded[uid] = workerTile;
+            reload(err as Error);
+            throw err;
         }
     }
 
     /**
-     * Aborts loading a tile that is in progress.
+     * Implements {@link WorkerSource#reloadTile}.
+     * Re-parses a tile that has already been loaded. Yields the same data as {@link WorkerSource#loadTile}.
+     * @private
      */
-    // eslint-disable-next-line no-unused-vars
-    abortTile(params: TileParameters, callback: WorkerTileCallback) {
+    async reloadTile(params: WorkerSourceTiled3dModelRequest): Promise<WorkerSourceVectorTileResult | null | undefined> {
+        const workerTile = this.loaded && this.loaded[params.uid];
+        if (!workerTile) return;
+
+        workerTile.projection = params.projection!;
+        workerTile.brightness = params.brightness;
+
+        if (workerTile.status === 'parsing') {
+            // Wait for the in-flight parse to finish before reloading.
+            await new Promise<void>((resolve, reject) => {
+                workerTile.reloadCallback = (err) => { if (err) reject(err); else resolve(); };
+            });
+        }
+
+        return this.loadTile(params);
+    }
+
+    /**
+     * Implements {@link WorkerSource#abortTile}.
+     * Aborts loading a tile that is in progress.
+     * @private
+     */
+    abortTile(params: WorkerSourceTileRequest): void {
         const uid = params.uid;
         const tile = this.loading[uid];
         if (tile) {
+            if (tile.abort) tile.abort();
             delete this.loading[uid];
         }
-        callback();
     }
 
     /**
+     * Implements {@link WorkerSource#removeTile}.
      * Removes this tile from any local caches.
+     * @private
      */
-    // eslint-disable-next-line no-unused-vars
-    removeTile(params: TileParameters, callback: WorkerTileCallback) {
+    removeTile(params: WorkerSourceTileRequest): void {
         const loaded = this.loaded,
             uid = params.uid;
         if (loaded && loaded[uid]) {
             delete loaded[uid];
         }
-        callback();
     }
 
 }

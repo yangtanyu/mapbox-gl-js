@@ -1,3 +1,4 @@
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-nocheck
 import {describe, test, expect} from '../../util/vitest';
 import {CanonicalTileID, OverscaledTileID} from '../../../src/source/tile_id';
@@ -5,19 +6,15 @@ import {CanonicalTileID, OverscaledTileID} from '../../../src/source/tile_id';
 describe('CanonicalTileID', () => {
     test('#constructor', () => {
         expect(() => {
-            /*eslint no-new: 0*/
             new CanonicalTileID(-1, 0, 0);
         }).toThrowError();
         expect(() => {
-            /*eslint no-new: 0*/
             new CanonicalTileID(26, 0, 0);
         }).toThrowError();
         expect(() => {
-            /*eslint no-new: 0*/
             new CanonicalTileID(2, 4, 0);
         }).toThrowError();
         expect(() => {
-            /*eslint no-new: 0*/
             new CanonicalTileID(2, 0, 4);
         }).toThrowError();
     });
@@ -32,6 +29,31 @@ describe('CanonicalTileID', () => {
     test('.equals', () => {
         expect(new CanonicalTileID(3, 2, 1).equals(new CanonicalTileID(3, 2, 1))).toBeTruthy();
         expect(new CanonicalTileID(9, 2, 3).equals(new CanonicalTileID(3, 2, 1))).toBeFalsy();
+    });
+
+    test('.isChildOf', () => {
+        const child = new CanonicalTileID(4, 2, 3);
+        expect(child.isChildOf(new CanonicalTileID(3, 1, 1))).toBeTruthy();
+        expect(child.isChildOf(new CanonicalTileID(2, 0, 0))).toBeTruthy();
+        expect(child.isChildOf(new CanonicalTileID(1, 0, 0))).toBeTruthy();
+        expect(child.isChildOf(new CanonicalTileID(0, 0, 0))).toBeTruthy();
+        expect(child.isChildOf(new CanonicalTileID(5, 4, 6))).toBeFalsy();
+        expect(child.isChildOf(new CanonicalTileID(4, 2, 4))).toBeFalsy();
+        expect(child.isChildOf(new CanonicalTileID(3, 2, 2))).toBeFalsy();
+        expect(child.isChildOf(new CanonicalTileID(2, 1, 0))).toBeFalsy();
+        expect(child.isChildOf(new CanonicalTileID(1, 0, 1))).toBeFalsy();
+        expect(child.isChildOf(new CanonicalTileID(4, 2, 3))).toBeFalsy();
+
+        // A tile is never a child of itself, including the root tile.
+        expect(new CanonicalTileID(0, 0, 0).isChildOf(new CanonicalTileID(0, 0, 0))).toBeFalsy();
+        expect(new CanonicalTileID(0, 0, 0).isChildOf(new CanonicalTileID(1, 0, 0))).toBeFalsy();
+        expect(new CanonicalTileID(1, 0, 0).isChildOf(new CanonicalTileID(0, 0, 0))).toBeTruthy();
+
+        const maxChild = new CanonicalTileID(25, 33554431, 33554431);
+        for (let z = 0; z < 25; z++) {
+            const xy = Math.pow(2, z) - 1;
+            expect(maxChild.isChildOf(new CanonicalTileID(z, xy, xy))).toBeTruthy();
+        }
     });
 
     describe('.url', () => {
@@ -61,7 +83,6 @@ describe('OverscaledTileID', () => {
     test('#constructor', () => {
         expect(new OverscaledTileID(0, 0, 0, 0, 0) instanceof OverscaledTileID).toBeTruthy();
         expect(() => {
-            /*eslint no-new: 0*/
             new OverscaledTileID(7, 0, 8, 0, 0);
         }).toThrowError();
     });

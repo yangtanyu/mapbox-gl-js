@@ -2,12 +2,13 @@ import latest from '../reference/latest';
 import {deepUnbundle} from '../util/unbundle_jsonlint';
 import {createExpression} from '../expression/index';
 import {isFeatureConstant} from '../expression/is_constant';
-import assert from 'assert';
+import assert from '../util/assert';
 
 import type Point from '@mapbox/point-geometry';
 import type {CanonicalTileID} from '../types/tile_id';
 import type {GlobalProperties, Feature} from '../expression/index';
 import type {FilterSpecification, ExpressionSpecification} from '../types';
+import type {StylePropertySpecification} from '../style-spec';
 import type {ConfigOptions} from '../types/config_options';
 
 export type FeatureDistanceData = {
@@ -96,10 +97,10 @@ function createFilter(filter?: FilterSpecification, scope: string = "", options:
 
     const filterExp = (filter as string[] | string | boolean);
 
-    let staticFilter = true;
+    let staticFilter: unknown = true;
     try {
         staticFilter = extractStaticFilter(filterExp);
-    } catch (e: any) {
+    } catch (e) {
         console.warn(
 `Failed to extract static filter. Filter will continue working, but at higher memory usage and slower framerate.
 This is most likely a bug, please report this via https://github.com/mapbox/mapbox-gl-js/issues/new?assignees=&labels=&template=Bug_report.md
@@ -111,9 +112,10 @@ ${JSON.stringify(filterExp, null, 2)}
     }
 
     // Compile the static component of the filter
-    let filterFunc = null;
-    let filterSpec = null;
+    let filterFunc: PropertyDescriptor['value'] = null;
+    let filterSpec: StylePropertySpecification | null = null;
     if (layerType !== 'background' && layerType !== 'sky' && layerType !== 'slot') {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         filterSpec = latest[`filter_${layerType}`];
         assert(filterSpec);
         const compiledStaticFilter = createExpression(staticFilter, filterSpec, scope, options);
@@ -121,13 +123,14 @@ ${JSON.stringify(filterExp, null, 2)}
         if (compiledStaticFilter.result === 'error') {
             throw new Error(compiledStaticFilter.value.map(err => `${err.key}: ${err.message}`).join(', '));
         } else {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-return
             filterFunc = (globalProperties: GlobalProperties, feature: Feature, canonical?: CanonicalTileID) => compiledStaticFilter.value.evaluate(globalProperties, feature, {}, canonical);
         }
     }
 
     // If the static component is not equal to the entire filter then we have a dynamic component
     // Compile the dynamic component separately
-    let dynamicFilterFunc = null;
+    let dynamicFilterFunc: FilterExpression | null = null;
     let needFeature = null;
     if (staticFilter !== filterExp) {
         const compiledDynamicFilter = createExpression(filterExp, filterSpec, scope, options);
@@ -135,6 +138,7 @@ ${JSON.stringify(filterExp, null, 2)}
         if (compiledDynamicFilter.result === 'error') {
             throw new Error(compiledDynamicFilter.value.map(err => `${err.key}: ${err.message}`).join(', '));
         } else {
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-return
             dynamicFilterFunc = (globalProperties: GlobalProperties, feature: Feature, canonical?: CanonicalTileID, featureTileCoord?: Point, featureDistanceData?: FeatureDistanceData) => compiledDynamicFilter.value.evaluate(globalProperties, feature, {}, canonical, undefined, undefined, featureTileCoord, featureDistanceData);
             needFeature = !isFeatureConstant(compiledDynamicFilter.value.expression);
         }
@@ -144,6 +148,7 @@ ${JSON.stringify(filterExp, null, 2)}
     const needGeometry = geometryNeeded(staticFilter);
 
     return {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         filter: filterFunc,
         dynamicFilter: dynamicFilterFunc ? dynamicFilterFunc : undefined,
         needGeometry,
@@ -151,7 +156,7 @@ ${JSON.stringify(filterExp, null, 2)}
     };
 }
 
-function extractStaticFilter(filter: any): any {
+function extractStaticFilter(filter: unknown): unknown {
     if (!isDynamicFilter(filter)) {
         return filter;
     }
@@ -160,7 +165,7 @@ function extractStaticFilter(filter: any): any {
     let result = deepUnbundle(filter);
 
     // 1. Union branches
-    unionDynamicBranches(result);
+    unionDynamicBranches(result as unknown[]);
 
     // 2. Collapse dynamic conditions to  `true`
     result = collapseDynamicBooleanExpressions(result);
@@ -168,7 +173,7 @@ function extractStaticFilter(filter: any): any {
     return result;
 }
 
-function collapseDynamicBooleanExpressions(expression: any): any {
+function collapseDynamicBooleanExpressions(expression: unknown): unknown {
     if (!Array.isArray(expression)) {
         return expression;
     }
@@ -177,7 +182,7 @@ function collapseDynamicBooleanExpressions(expression: any): any {
     if (collapsed === true) {
         return collapsed;
     } else {
-        return collapsed.map((subExpression) => collapseDynamicBooleanExpressions(subExpression));
+        return collapsed.map((subExpression: unknown) => collapseDynamicBooleanExpressions(subExpression));
     }
 }
 
@@ -190,27 +195,24 @@ function collapseDynamicBooleanExpressions(expression: any): any {
  *
  * @param {Array<any>} filter the filter expression mutated in-place.
  */
-function unionDynamicBranches(filter: any) {
+function unionDynamicBranches(filter: unknown[]) {
+    if (!Array.isArray(filter)) return;
     let isBranchingDynamically = false;
-    const branches = [];
-
+    const branches: unknown[] = [];
     if (filter[0] === 'case') {
         for (let i = 1; i < filter.length - 1; i += 2) {
             isBranchingDynamically = isBranchingDynamically || isDynamicFilter(filter[i]);
             branches.push(filter[i + 1]);
         }
-
-        branches.push(filter[filter.length - 1]);
+        branches.push(filter.at(-1));
     } else if (filter[0] === 'match') {
         isBranchingDynamically = isBranchingDynamically || isDynamicFilter(filter[1]);
-
         for (let i = 2; i < filter.length - 1; i += 2) {
             branches.push(filter[i + 1]);
         }
-        branches.push(filter[filter.length - 1]);
+        branches.push(filter.at(-1));
     } else if (filter[0] === 'step') {
         isBranchingDynamically = isBranchingDynamically || isDynamicFilter(filter[1]);
-
         for (let i = 1; i < filter.length - 1; i += 2) {
             branches.push(filter[i + 1]);
         }
@@ -223,11 +225,11 @@ function unionDynamicBranches(filter: any) {
 
     // traverse and recurse into children
     for (let i = 1; i < filter.length; i++) {
-        unionDynamicBranches(filter[i]);
+        unionDynamicBranches(filter[i] as unknown[]);
     }
 }
 
-function isDynamicFilter(filter: any): boolean {
+function isDynamicFilter(filter: unknown): boolean {
     // Base Cases
     if (!Array.isArray(filter)) {
         return false;
@@ -237,7 +239,7 @@ function isDynamicFilter(filter: any): boolean {
     }
 
     for (let i = 1; i < filter.length; i++) {
-        const child = filter[i];
+        const child: unknown = filter[i];
         if (isDynamicFilter(child)) {
             return true;
         }
@@ -246,12 +248,12 @@ function isDynamicFilter(filter: any): boolean {
     return false;
 }
 
-function isRootExpressionDynamic(expression: string): boolean {
+function isRootExpressionDynamic(expression: unknown): boolean {
     return expression === 'pitch' ||
         expression === 'distance-from-center';
 }
 
-const dynamicConditionExpressions = new Set([
+const dynamicConditionExpressions: ReadonlySet<unknown> = new Set([
     'in',
     '==',
     '!=',
@@ -262,7 +264,7 @@ const dynamicConditionExpressions = new Set([
     'to-boolean'
 ]);
 
-function collapsedExpression(expression: any): any {
+function collapsedExpression(expression: unknown[]): true | unknown[] {
     if (dynamicConditionExpressions.has(expression[0])) {
 
         for (let i = 1; i < expression.length; i++) {
@@ -280,7 +282,7 @@ function compare(a: number, b: number) {
     return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function geometryNeeded(filter: Array<any> | boolean) {
+function geometryNeeded(filter: unknown) {
     if (!Array.isArray(filter)) return false;
     if (filter[0] === 'within' || filter[0] === 'distance') return true;
     for (let index = 1; index < filter.length; index++) {
@@ -289,31 +291,38 @@ function geometryNeeded(filter: Array<any> | boolean) {
     return false;
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function convertFilter(filter?: Array<any> | null): unknown {
     if (!filter) return true;
-    const op = filter[0];
+    const op: unknown = filter[0];
     if (filter.length <= 1) return (op !== 'any');
     const converted =
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         op === '==' ? convertComparisonOp(filter[1], filter[2], '==') :
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         op === '!=' ? convertNegation(convertComparisonOp(filter[1], filter[2], '==')) :
         op === '<' ||
         op === '>' ||
         op === '<=' ||
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         op === '>=' ? convertComparisonOp(filter[1], filter[2], op) :
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         op === 'any' ? convertDisjunctionOp(filter.slice(1)) :
-        // @ts-expect-error - TS2769 - No overload matches this call.
-        op === 'all' ? ['all'].concat(filter.slice(1).map(convertFilter)) :
-        // @ts-expect-error - TS2769 - No overload matches this call.
-        op === 'none' ? ['all'].concat(filter.slice(1).map(convertFilter).map(convertNegation)) :
+        op === 'all' ? (['all'] as unknown[]).concat(filter.slice(1).map(convertFilter)) :
+        op === 'none' ? (['all'] as unknown[]).concat(filter.slice(1).map(convertFilter).map(convertNegation)) :
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         op === 'in' ? convertInOp(filter[1], filter.slice(2)) :
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         op === '!in' ? convertNegation(convertInOp(filter[1], filter.slice(2))) :
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         op === 'has' ? convertHasOp(filter[1]) :
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
         op === '!has' ? convertNegation(convertHasOp(filter[1])) :
         true;
     return converted;
 }
 
-function convertComparisonOp(property: string, value: any, op: string) {
+function convertComparisonOp(property: string, value: unknown, op: string) {
     switch (property) {
     case '$type':
         return [`filter-type-${op}`, value];
@@ -324,11 +333,12 @@ function convertComparisonOp(property: string, value: any, op: string) {
     }
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function convertDisjunctionOp(filters: Array<Array<any>>) {
-// @ts-expect-error - TS2769 - No overload matches this call.
-    return ['any'].concat(filters.map(convertFilter));
+    return (['any'] as unknown[]).concat(filters.map(convertFilter));
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 function convertInOp(property: string, values: Array<any>) {
     if (values.length === 0) { return false; }
     switch (property) {

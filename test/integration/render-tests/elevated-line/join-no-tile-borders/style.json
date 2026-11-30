@@ -4,14 +4,15 @@
     "test": {
       "height": 300,
       "width": 512,
-      "allowed": 0.0021
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.0021}
+      ]
     }
   },
   "center": [-113.2283560035433, 35.99773421108033],
   "zoom": 11.14803107971568,
   "pitch": 70.99999999999977,
   "bearing": 46.799999999998704,
-  "sprite": "local://sprites/emerald",
   "lights": [
     {
       "type": "ambient",
@@ -102,7 +103,7 @@
         "line-join": "bevel",
         "line-z-offset": [
           "-",
-          ["at", ["*", [ "line-progress" ], 1], ["get", "elevation"]], 
+          ["at-interpolated", ["*", [ "line-progress" ], 1], ["get", "elevation"]],
           300
         ],
         "line-elevation-reference": "sea"
@@ -120,7 +121,7 @@
         "line-join": "miter",
         "line-z-offset": [
           "+",
-          ["at", ["*", [ "line-progress" ], 1], ["get", "elevation"]], 
+          ["at-interpolated", ["*", [ "line-progress" ], 1], ["get", "elevation"]],
           100
         ],
         "line-elevation-reference": "sea"
@@ -138,7 +139,7 @@
         "line-join": "round",
         "line-z-offset": [
           "+",
-          ["at", ["*", [ "line-progress" ], 1], ["get", "elevation"]], 
+          ["at-interpolated", ["*", [ "line-progress" ], 1], ["get", "elevation"]],
           500
         ],
         "line-elevation-reference": "sea"
@@ -156,7 +157,7 @@
         "line-join": "none",
         "line-z-offset": [
           "+",
-          ["at", ["*", [ "line-progress" ], 1], ["get", "elevation"]], 
+          ["at-interpolated", ["*", [ "line-progress" ], 1], ["get", "elevation"]],
           900
         ],
         "line-elevation-reference": "sea"

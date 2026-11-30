@@ -3,10 +3,11 @@
   "metadata": {
     "test": {
       "height": 256,
+      "tickets": ["https://mapbox.atlassian.net/browse/MAPSNAT-4287"],
       "operations": [
         [
           "addImage",
-          "marker",
+          "custom-marker",
           "./image/marker.png"
         ],
         [
@@ -16,7 +17,7 @@
             "type": "fill",
             "source": "mapbox",
             "paint": {
-              "fill-pattern": "marker"
+              "fill-pattern": "custom-marker"
             }
           }
         ],
@@ -39,7 +40,7 @@
             "source": "mapbox",
             "paint": {
               "line-width": 20,
-              "line-pattern": "generic_icon"
+              "line-pattern": "information"
             }
           }
         ],
@@ -47,11 +48,10 @@
           "wait"
         ]
       ]
-
     }
   },
-"zoom": 11,
- "sources": {
+  "zoom": 11,
+  "sources": {
      "mapbox": {
        "type": "geojson",
        "maxzoom": 10,
@@ -119,7 +119,7 @@
        }
      }
    },
-  "sprite": "local://sprites/emerald",
+  "sprite": "local://sprites/standard",
   "layers": [
     {
       "id": "background",

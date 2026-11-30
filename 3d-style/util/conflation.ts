@@ -3,11 +3,12 @@ import type TriangleGridIndex from '../../src/util/triangle_grid_index';
 import type {UnwrappedTileID} from '../../src/source/tile_id';
 
 export type Footprint = {
-    vertices: Array<Point>;
-    indices: Array<number>;
+    vertices: Float64Array; // x,y pairs
+    indices: Uint32Array | Array<number>;
     grid: TriangleGridIndex;
     min: Point;
     max: Point;
+    buildingIds?: Set<number>;
 };
 
 export type TileFootprint = {

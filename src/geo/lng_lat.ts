@@ -1,7 +1,10 @@
-import assert from 'assert';
+import assert from '../style-spec/util/assert';
 import {wrap, degToRad, radToDeg} from '../util/util';
 import {GLOBE_RADIUS} from '../geo/projection/globe_constants';
 
+/**
+ * @private
+ */
 export function csLatLngToECEF(cosLat: number, sinLat: number, lng: number, radius: number = GLOBE_RADIUS): [number, number, number] {
     lng = degToRad(lng);
 
@@ -13,6 +16,9 @@ export function csLatLngToECEF(cosLat: number, sinLat: number, lng: number, radi
     return [sx, sy, sz];
 }
 
+/**
+ * @private
+ */
 export function ecefToLatLng([x, y, z]: [number, number, number]): LngLat {
     const radius = Math.hypot(x, y, z);
     const lng = Math.atan2(x, z);
@@ -21,6 +27,9 @@ export function ecefToLatLng([x, y, z]: [number, number, number]): LngLat {
     return new LngLat(radToDeg(lng), radToDeg(lat));
 }
 
+/**
+ * @private
+ */
 export function latLngToECEF(lat: number, lng: number, radius?: number): [number, number, number] {
     assert(lat <= 90 && lat >= -90, 'Lattitude must be between -90 and 90');
     return csLatLngToECEF(Math.cos(degToRad(lat)), Math.sin(degToRad(lat)), lng, radius);
@@ -152,7 +161,7 @@ class LngLat {
     toEcef(altitude: number): [number, number, number] {
         const altInEcef = altitude * GLOBE_RADIUS / earthRadius;
         const radius = GLOBE_RADIUS + altInEcef;
-        return latLngToECEF(this.lat, this.lng, radius) as any;
+        return latLngToECEF(this.lat, this.lng, radius);
     }
 
     /**
@@ -224,21 +233,18 @@ export default LngLat;
  * const llb = new mapboxgl.LngLatBounds(sw, ne);
  */
 export class LngLatBounds {
-    _ne: LngLat;
-    _sw: LngLat;
+    _ne!: LngLat;
+    _sw!: LngLat;
 
     constructor(sw?: [number, number, number, number] | [LngLatLike, LngLatLike] | LngLatLike, ne?: LngLatLike) {
         if (!sw) {
             // noop
         } else if (ne) {
             this.setSouthWest((sw as LngLatLike)).setNorthEast(ne);
-            // @ts-expect-error - TS2339 - Property 'length' does not exist on type '[number, number, number, number] | LngLatLike | [LngLatLike, LngLatLike]'.
-        } else if (sw.length === 4) {
-            const bounds = (sw as [number, number, number, number]);
-            this.setSouthWest([bounds[0], bounds[1]]).setNorthEast([bounds[2], bounds[3]]);
+        } else if (Array.isArray(sw) && sw.length === 4) {
+            this.setSouthWest([sw[0], sw[1]]).setNorthEast([sw[2], sw[3]]);
         } else {
-            const bounds = (sw as [LngLatLike, LngLatLike]);
-            this.setSouthWest(bounds[0]).setNorthEast(bounds[1]);
+            this.setSouthWest((sw as [LngLatLike, LngLatLike])[0]).setNorthEast((sw as [LngLatLike, LngLatLike])[1]);
         }
     }
 
@@ -288,7 +294,8 @@ export class LngLatBounds {
     extend(obj: LngLatLike | LngLatBoundsLike): this {
         const sw = this._sw,
             ne = this._ne;
-        let sw2, ne2;
+        let sw2: LngLat | undefined;
+        let ne2: LngLat | undefined;
 
         if (obj instanceof LngLat) {
             sw2 = obj;
@@ -308,7 +315,7 @@ export class LngLatBounds {
                 const lngLatObj = (obj as LngLatLike);
                 return this.extend(LngLat.convert(lngLatObj));
             }
-        } else if (typeof obj === 'object' && obj !== null && obj.hasOwnProperty("lat") && (obj.hasOwnProperty("lon") || obj.hasOwnProperty("lng"))) {
+        } else if (typeof obj === 'object' && obj !== null && Object.hasOwn(obj, "lat") && (Object.hasOwn(obj, "lon") || Object.hasOwn(obj, "lng"))) {
             return this.extend(LngLat.convert(obj));
         } else {
             return this;
@@ -462,20 +469,20 @@ export class LngLatBounds {
     }
 
     /**
-    * Check if the point is within the bounding box.
-    *
-    * @param {LngLatLike} lnglat Geographic point to check against.
-    * @returns {boolean} True if the point is within the bounding box.
-    * @example
-    * const llb = new mapboxgl.LngLatBounds(
-    *   new mapboxgl.LngLat(-73.9876, 40.7661),
-    *   new mapboxgl.LngLat(-73.9397, 40.8002)
-    * );
-    *
-    * const ll = new mapboxgl.LngLat(-73.9567, 40.7789);
-    *
-    * console.log(llb.contains(ll)); // = true
-    */
+     * Check if the point is within the bounding box.
+     *
+     * @param {LngLatLike} lnglat Geographic point to check against.
+     * @returns {boolean} True if the point is within the bounding box.
+     * @example
+     * const llb = new mapboxgl.LngLatBounds(
+     *   new mapboxgl.LngLat(-73.9876, 40.7661),
+     *   new mapboxgl.LngLat(-73.9397, 40.8002)
+     * );
+     *
+     * const ll = new mapboxgl.LngLat(-73.9567, 40.7789);
+     *
+     * console.log(llb.contains(ll)); // = true
+     */
     contains(lnglat: LngLatLike): boolean {
         const {lng, lat} = LngLat.convert(lnglat);
 
@@ -496,13 +503,14 @@ export class LngLatBounds {
      * Internally, the function calls `LngLat#convert` to convert arrays to `LngLat` values.
      *
      * @param {LngLatBoundsLike} input An array of two coordinates to convert, or a `LngLatBounds` object to return.
-     * @returns {LngLatBounds} A new `LngLatBounds` object, if a conversion occurred, or the original `LngLatBounds` object.
+     * @returns {LngLatBounds | void} A new `LngLatBounds` object, if a conversion occurred, or the original `LngLatBounds` object.
      * @example
      * const arr = [[-73.9876, 40.7661], [-73.9397, 40.8002]];
      * const llb = mapboxgl.LngLatBounds.convert(arr);
      * console.log(llb);   // = LngLatBounds {_sw: LngLat {lng: -73.9876, lat: 40.7661}, _ne: LngLat {lng: -73.9397, lat: 40.8002}}
      */
-    static convert(input: LngLatBoundsLike): LngLatBounds {
+    static convert(input: LngLatBoundsLike): LngLatBounds;
+    static convert(input: LngLatBoundsLike | null | undefined): LngLatBounds | undefined {
         if (!input) return;
         if (input instanceof LngLatBounds) return input;
         return new LngLatBounds(input);

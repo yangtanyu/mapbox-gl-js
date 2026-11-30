@@ -4,14 +4,15 @@
     "test": {
       "height": 300,
       "width": 512,
-      "allowed": 0.0021
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.0021}
+      ]
     }
   },
   "center": [-113.2283560035433, 35.99773421108033],
   "zoom": 11.14803107971568,
   "pitch": 70.99999999999977,
   "bearing": 46.799999999998704,
-  "sprite": "local://sprites/emerald",
   "lights": [
     {
       "type": "ambient",

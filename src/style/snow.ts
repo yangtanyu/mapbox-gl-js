@@ -1,17 +1,16 @@
 import styleSpec from '../style-spec/reference/latest';
-import {extend, degToRad} from '../util/util';
-import {Evented} from '../util/evented';
-import {validateStyle, validateSnow, emitValidationErrors} from './validate_style';
-import {Transitionable, PossiblyEvaluated} from './properties';
+import {degToRad} from '../util/util';
+import {validateSnow} from './validate_style';
+import {StyleProperties} from './style_properties';
 import Color from '../style-spec/util/color';
 import {getProperties, type SnowProps as Props} from '../../3d-style/style/snow_properties';
 
+import type {vec3} from 'gl-matrix';
 import type {SnowSpecification} from '../style-spec/types';
-import type EvaluationParameters from './evaluation_parameters';
-import type {TransitionParameters, ConfigOptions, Transitioning} from './properties';
+import type {ConfigOptions, PropertyValueSpecifications} from './properties';
 import type Transform from '../geo/transform';
 import type {StyleSetterOptions} from '../style/style';
-import type {vec3} from 'gl-matrix';
+import type {StylePropertySpecification} from '../style-spec/style-spec';
 
 interface SnowState {
     density: number;
@@ -23,22 +22,11 @@ interface SnowState {
     vignetteColor: Color;
 }
 
-class Snow extends Evented {
-    _transitionable: Transitionable<Props>;
-    _transitioning: Transitioning<Props>;
-    properties: PossiblyEvaluated<Props>;
-    _options: SnowSpecification;
-    scope: string;
-
+class Snow extends StyleProperties<Props> {
     constructor(snowOptions: SnowSpecification | null | undefined, transform: Transform, scope: string, configOptions?: ConfigOptions | null) {
-        super();
-
-        const snowProperties = getProperties();
-        this._transitionable = new Transitionable(snowProperties, scope, new Map(configOptions));
-        this.set(snowOptions, configOptions);
-        this._transitioning = this._transitionable.untransitioned();
-        this.properties = new PossiblyEvaluated(snowProperties);
-        this.scope = scope;
+        super(getProperties(), scope, new Map(configOptions));
+        this.set(snowOptions!);
+        this._transitionable.snap();
     }
 
     get state(): SnowState {
@@ -51,8 +39,8 @@ class Snow extends Evented {
         const direction: vec3 = [Math.cos(heading) * Math.cos(pitch), Math.sin(heading) * Math.cos(pitch), Math.sin(pitch)];
 
         const vignetteIntensity = this.properties.get('vignette');
-        const vignetteColor = this.properties.get('vignette-color');
-        vignetteColor.a = vignetteIntensity;
+        const baseVignetteColor = this.properties.get('vignette-color');
+        const vignetteColor = new Color(baseVignetteColor.r, baseVignetteColor.g, baseVignetteColor.b, vignetteIntensity);
 
         return {
             density: this.properties.get('density'),
@@ -66,7 +54,7 @@ class Snow extends Evented {
     }
 
     get(): SnowSpecification {
-        return this._transitionable.serialize() as any;
+        return this._transitionable.serialize();
     }
 
     set(snow?: SnowSpecification, configOptions?: ConfigOptions | null, options: StyleSetterOptions = {}) {
@@ -74,52 +62,16 @@ class Snow extends Evented {
             return;
         }
 
-        const properties = extend({}, snow);
-        for (const name of Object.keys(styleSpec.snow)) {
+        const properties = {...snow};
+        const snowSpec = styleSpec.snow as Record<PropertyKey, StylePropertySpecification>;
+        for (const name of Object.keys(snowSpec)) {
             // Fallback to use default style specification when the properties wasn't set
-            if (properties[name] === undefined) {
-                properties[name] = styleSpec.snow[name].default;
+            if ((properties as Record<string, unknown>)[name] === undefined) {
+                (properties as Record<string, unknown>)[name] = snowSpec[name]!.default;
             }
         }
 
-        this._options = properties;
-        // @ts-expect-error - TS2345 - Argument of type 'SnowSpecification' is not assignable to parameter of type 'PropertyValueSpecifications<Props>'.
-        this._transitionable.setTransitionOrValue(this._options, configOptions);
-    }
-
-    updateConfig(configOptions?: ConfigOptions | null) {
-        // @ts-expect-error - TS2345 - Argument of type 'FogSpecification' is not assignable to parameter of type 'PropertyValueSpecifications<Props>'.
-        this._transitionable.setTransitionOrValue(this._options, new Map(configOptions));
-    }
-
-    updateTransitions(parameters: TransitionParameters) {
-        this._transitioning = this._transitionable.transitioned(parameters, this._transitioning);
-    }
-
-    hasTransition(): boolean {
-        return this._transitioning.hasTransition();
-    }
-
-    recalculate(parameters: EvaluationParameters) {
-        this.properties = this._transitioning.possiblyEvaluate(parameters);
-    }
-
-    _validate(
-        validate: any,
-        value: unknown,
-        options?: {
-            validate?: boolean;
-        },
-    ): boolean {
-        if (options && options.validate === false) {
-            return false;
-        }
-
-        return emitValidationErrors(this, validate.call(validateStyle, extend({
-            value,
-            style: {glyphs: true, sprite: true},
-            styleSpec
-        })));
+        this._setValues(properties as PropertyValueSpecifications<Props>, configOptions);
     }
 }
 

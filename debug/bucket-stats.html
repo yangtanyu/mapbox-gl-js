@@ -2,9 +2,11 @@
 <html>
 <head>
     <title>Mapbox GL JS debug page</title>
-    <meta charset='utf-8'>
+    <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <link rel='stylesheet' href='../dist/mapbox-gl.css' />
+    <meta name="description" content="Per-bucket vertex and paint-array byte sizes for any style URL you paste in, recomputed on every `data` event.">
+    <meta name="mapbox:role" content="tool">
+    <link rel="stylesheet" href="../dist/mapbox-gl.css" />
     <style>
         body { margin: 0; padding: 0; }
         #map { position: absolute; top: 0; left: 0; bottom: 0; right: 500px; }
@@ -18,21 +20,22 @@
 </head>
 
 <body>
-<div id='map'></div>
-<div id='panel'>
+<div id="map"></div>
+<div id="panel">
 <input type="text" id="style" placeholder="Style URL" value="mapbox://styles/mapbox/streets-v11">
 <button type="button" onclick="resetStats()">Reset stats</button>
-<div id='stats'></div>
+<div id="stats"></div>
 </div>
 
-<script src='../dist/mapbox-gl-dev.js'></script>
-<script src='../debug/access_token_generated.js'></script>
-<script>
+<script type="module">
+import * as mapboxgl from '../dist/esm-dev/mapbox-gl.js';
+import {getAccessToken} from './access_token_generated.js';
 
 const style = document.getElementById('style');
 let curStyle = style.value;
 
 var map = window.map = new mapboxgl.Map({
+    accessToken: getAccessToken(),
     container: 'map',
     devtools: true,
     zoom: 12,
@@ -75,8 +78,6 @@ function propStats(bucket) {
 }
 
 function symbolStats(bucketKey, bucket) {
-    propStats(bucket);
-
     stats[bucketKey] = (stats[bucketKey] || 0) +
         bucket.dynamicLayoutVertexArray.arrayBuffer.byteLength +
         bucket.layoutVertexArray.arrayBuffer.byteLength +

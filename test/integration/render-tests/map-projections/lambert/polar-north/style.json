@@ -2,6 +2,7 @@
   "version": 8,
   "metadata": {
     "test": {
+      "spriteFormat": "raster",
       "width": 512,
       "height": 512,
       "operations": [
@@ -9,10 +10,14 @@
         ["wait"],
         ["setProjection", {
           "name": "lambertConformalConic",
-          "center": [-40, 0],
+          "center": [-38, 0],
           "parallels": [90, 90]
         }],
         ["wait"]
+      ],
+      "tickets": ["https://github.com/mapbox/mapbox-gl-native-internal/issues/2534"],
+      "skip-test": [
+        {"platform-tag-contains": "native", "reason": "not-implemented: non-Mercator projections - mapbox/mapbox-gl-native-internal#2534"}
       ]
     }
   },

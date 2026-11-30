@@ -2,9 +2,9 @@
   "version": 8,
   "metadata": {
     "test": {
+      "spriteFormat": "raster",
       "width": 512,
       "height": 512,
-      "allowed": 0.005,
       "operations": [
         ["setStyle", "local://mapbox-gl-styles/styles/satellite-v9.json"],
         ["wait"],
@@ -16,6 +16,13 @@
         ["wait"],
         ["setProjection", "lambertConformalConic"],
         ["wait"]
+      ],
+      "tickets": ["https://github.com/mapbox/mapbox-gl-native-internal/issues/2534"],
+      "skip-test": [
+        {"platform-tag-contains": "native", "reason": "not-implemented: non-Mercator projections - mapbox/mapbox-gl-native-internal#2534"}
+      ],
+      "image-threshold": [
+        {"platform-tag-contains": "", "threshold": 0.005}
       ]
     }
   },

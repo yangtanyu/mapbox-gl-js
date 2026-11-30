@@ -2,7 +2,6 @@ import {
     Uniform1i,
     Uniform2f,
     Uniform3f,
-    Uniform4f,
     UniformMatrix4f,
     Uniform1f,
     UniformMatrix3f,
@@ -20,6 +19,7 @@ export type GlobeRasterUniformsType = {
     ['u_zoom_transition']: Uniform1f;
     ['u_merc_center']: Uniform2f;
     ['u_image0']: Uniform1i;
+    ['u_image1']: Uniform1i;
     ['u_grid_matrix']: UniformMatrix3f;
     ['u_skirt_height']: Uniform1f;
     ['u_far_z_cutoff']: Uniform1f;
@@ -30,21 +30,7 @@ export type GlobeRasterUniformsType = {
     ['u_globe_pos']: Uniform3f;
     ['u_globe_radius']: Uniform1f;
     ['u_viewport']: Uniform2f;
-};
-
-export type AtmosphereUniformsType = {
-    ['u_frustum_tl']: Uniform3f;
-    ['u_frustum_tr']: Uniform3f;
-    ['u_frustum_br']: Uniform3f;
-    ['u_frustum_bl']: Uniform3f;
-    ['u_horizon']: Uniform1f;
-    ['u_transition']: Uniform1f;
-    ['u_fadeout_range']: Uniform1f;
-    ['u_color']: Uniform4f;
-    ['u_high_color']: Uniform4f;
-    ['u_space_color']: Uniform4f;
-    ['u_temporal_offset']: Uniform1f;
-    ['u_horizon_angle']: Uniform1f;
+    ['u_emissive_texture_available']: Uniform1f;
 };
 
 const globeRasterUniforms = (context: Context): GlobeRasterUniformsType => ({
@@ -55,6 +41,7 @@ const globeRasterUniforms = (context: Context): GlobeRasterUniformsType => ({
     'u_zoom_transition': new Uniform1f(context),
     'u_merc_center': new Uniform2f(context),
     'u_image0': new Uniform1i(context),
+    'u_image1': new Uniform1i(context),
     'u_grid_matrix': new UniformMatrix3f(context),
     'u_skirt_height': new Uniform1f(context),
     'u_far_z_cutoff': new Uniform1f(context),
@@ -64,22 +51,8 @@ const globeRasterUniforms = (context: Context): GlobeRasterUniformsType => ({
     'u_frustum_bl': new Uniform3f(context),
     'u_globe_pos': new Uniform3f(context),
     'u_globe_radius': new Uniform1f(context),
-    'u_viewport': new Uniform2f(context)
-});
-
-const atmosphereUniforms = (context: Context): AtmosphereUniformsType => ({
-    'u_frustum_tl': new Uniform3f(context),
-    'u_frustum_tr': new Uniform3f(context),
-    'u_frustum_br': new Uniform3f(context),
-    'u_frustum_bl': new Uniform3f(context),
-    'u_horizon': new Uniform1f(context),
-    'u_transition': new Uniform1f(context),
-    'u_fadeout_range': new Uniform1f(context),
-    'u_color': new Uniform4f(context),
-    'u_high_color': new Uniform4f(context),
-    'u_space_color': new Uniform4f(context),
-    'u_temporal_offset': new Uniform1f(context),
-    'u_horizon_angle': new Uniform1f(context),
+    'u_viewport': new Uniform2f(context),
+    'u_emissive_texture_available': new Uniform1f(context)
 });
 
 const globeRasterUniformValues = (
@@ -98,15 +71,17 @@ const globeRasterUniformValues = (
     viewport: [number, number],
     skirtHeight: number,
     farZCutoff: number,
+    emissiveTextureAvailable: number,
     gridMatrix?: mat4 | null,
 ): UniformValues<GlobeRasterUniformsType> => ({
     'u_proj_matrix': Float32Array.from(projMatrix),
-    'u_globe_matrix': globeMatrix as Float32Array,
+    'u_globe_matrix': globeMatrix,
     'u_normalize_matrix': Float32Array.from(normalizeMatrix),
-    'u_merc_matrix': globeMercatorMatrix as Float32Array,
+    'u_merc_matrix': globeMercatorMatrix,
     'u_zoom_transition': zoomTransition,
     'u_merc_center': mercCenter,
     'u_image0': 0,
+    'u_image1': 1,
     'u_frustum_tl': frustumDirTl,
     'u_frustum_tr': frustumDirTr,
     'u_frustum_br': frustumDirBr,
@@ -116,37 +91,10 @@ const globeRasterUniformValues = (
     'u_viewport': viewport,
     'u_grid_matrix': gridMatrix ? Float32Array.from(gridMatrix) : new Float32Array(9),
     'u_skirt_height': skirtHeight,
-    'u_far_z_cutoff': farZCutoff
+    'u_far_z_cutoff': farZCutoff,
+    'u_emissive_texture_available': emissiveTextureAvailable
 });
 
-const atmosphereUniformValues = (
-    frustumDirTl: [number, number, number],
-    frustumDirTr: [number, number, number],
-    frustumDirBr: [number, number, number],
-    frustumDirBl: [number, number, number],
-    horizon: number,
-    transitionT: number,
-    fadeoutRange: number,
-    color: [number, number, number, number],
-    highColor: [number, number, number, number],
-    spaceColor: [number, number, number, number],
-    temporalOffset: number,
-    horizonAngle: number,
-): UniformValues<AtmosphereUniformsType> => ({
-    'u_frustum_tl': frustumDirTl,
-    'u_frustum_tr': frustumDirTr,
-    'u_frustum_br': frustumDirBr,
-    'u_frustum_bl': frustumDirBl,
-    'u_horizon': horizon,
-    'u_transition': transitionT,
-    'u_fadeout_range': fadeoutRange,
-    'u_color': color,
-    'u_high_color': highColor,
-    'u_space_color': spaceColor,
-    'u_temporal_offset': temporalOffset,
-    'u_horizon_angle': horizonAngle
-});
-
-export {globeRasterUniforms, globeRasterUniformValues, atmosphereUniforms, atmosphereUniformValues};
+export {globeRasterUniforms, globeRasterUniformValues};
 
 export type GlobeDefinesType = 'PROJECTION_GLOBE_VIEW' | 'GLOBE_POLES' | 'CUSTOM_ANTIALIASING' | 'ALPHA_PASS';
